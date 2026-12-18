@@ -94,3 +94,25 @@ if __name__ == '__main__':
             _fn()
             print(f'ok  {_name}')
     print('all contract tests passed')
+
+
+def test_inherited_enqueue_schedules_a_flush(monkeypatch) -> None:
+    # PyodideOutbox inherits stock enqueue_update/enqueue_delete/enqueue_message, which signal
+    # the stock loop through self._enqueue_event (4.2 calls ._enqueue_event.set() directly).
+    # Each must reach _set_enqueue_event, or ui.notify and late updates never reach the page.
+    class _Client:
+        def check_existence(self) -> None:
+            pass
+
+    class _Element:
+        id = 1
+
+    calls = []
+    monkeypatch.setattr(PyodideOutbox, '_set_enqueue_event', lambda self: calls.append(1))
+    client = _Client()
+    outbox = PyodideOutbox(client)  # type: ignore[arg-type]
+    outbox.enqueue_message('notify', {'message': 'hi'}, 'c')
+    element = _Element()
+    outbox.enqueue_update(element)  # type: ignore[arg-type]
+    outbox.enqueue_delete(element)  # type: ignore[arg-type]
+    assert len(calls) == 3
