@@ -82,27 +82,27 @@ function setDark(dark) {
     ?.setAttribute("content", dark === None ? "normal" : dark ? "dark" : "light");
 }
 
-function parseElements(raw_elements) {
-  return JSON.parse(
-    raw_elements
-      .replace(/&#36;/g, "$")
-      .replace(/&#96;/g, "`")
-      .replace(/&gt;/g, ">")
-      .replace(/&lt;/g, "<")
-      .replace(/&amp;/g, "&"),
-  );
-}
-
 function replaceUndefinedAttributes(element) {
   element.class ??= [];
   element.style ??= {};
   element.props ??= {};
   element.text ??= null;
   element.events ??= [];
+  // NOTE: these are the defaults omitted by `EventListener.to_dict` in event_listener.py
+  element.events.forEach((event) => {
+    event.specials ??= [];
+    event.modifiers ??= [];
+    event.keys ??= [];
+    event.args ??= null;
+    event.throttle ??= 0;
+    event.leading_events ??= true;
+    event.trailing_events ??= true;
+    event.js_handler ??= null;
+  });
   element.update_method ??= null;
   element.slots = {
     default: { ids: element.children || [] },
-    ...(element.slots ?? {}),
+    ...element.slots,
   };
 }
 
@@ -254,11 +254,17 @@ function renderRecursively(elements, id, propsContext) {
     ref: "r" + id,
     key: id, // HACK: workaround for #600 and #898
     class: element.class.join(" ") || undefined,
-    style: Object.entries(element.style).reduce((str, [p, val]) => `${str}${p}:${val};`, "") || undefined,
+    style: Object.keys(element.style).length ? element.style : undefined,
     ...element.props,
   };
   Object.entries(props).forEach(([key, value]) => {
     if (key.startsWith(":")) {
+      if (typeof value !== "string") {
+        // parsed lists and dicts are values, not JS expressions (#6493)
+        props[key.substring(1)] = value;
+        delete props[key];
+        return;
+      }
       try {
         try {
           props[key.substring(1)] = new Function("props", `return (${value})`)(propsContext);
@@ -316,11 +322,7 @@ function renderRecursively(elements, id, propsContext) {
     }
   });
   const slots = {};
-  const element_slots = {
-    default: { ids: element.children || [] },
-    ...element.slots,
-  };
-  Object.entries(element_slots).forEach(([name, data]) => {
+  Object.entries(element.slots).forEach(([name, data]) => {
     slots[name] = (props) => {
       const rendered = [];
       if (data.template) {
@@ -332,11 +334,13 @@ function renderRecursively(elements, id, propsContext) {
         }
         rendered.push(Vue.h(slotComponents.get(data.template), { props: props }));
       }
-      const children = data.ids.map((id) => renderRecursively(elements, id, props || propsContext));
       if (name === "default" && element.text !== null) {
-        children.unshift(element.text);
+        rendered.push(element.text);
       }
-      return [...rendered, ...children];
+      for (const id of data.ids) {
+        rendered.push(renderRecursively(elements, id, props || propsContext));
+      }
+      return rendered;
     };
   });
   return Vue.h(app.config.isNativeTag(element.tag) ? element.tag : Vue.resolveComponent(element.tag), props, slots);
@@ -378,7 +382,7 @@ function download(src, filename, mediaType, prefix) {
 }
 
 function ack() {
-  if (!window.socket || !window.did_handshake) return;
+  if (!window.did_handshake) return;
   if (window.ackedMessageId >= window.nextMessageId) return;
   window.socket.emit("ack", {
     client_id: window.clientId,
@@ -671,7 +675,7 @@ try {
     if (importRule instanceof CSSImportRule && /quasar/.test(importRule.styleSheet?.href)) {
       for (const rule of Array.from(importRule.styleSheet.cssRules)) {
         if (rule instanceof CSSStyleRule && /\.q-card > div/.test(rule.selectorText)) {
-          if (/\.q-card > div/.test(rule.selectorText)) rule.selectorText = ".nicegui-card-tight" + rule.selectorText;
+          rule.selectorText = ".nicegui-card-tight" + rule.selectorText;
         }
       }
     }
