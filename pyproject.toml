@@ -14,7 +14,7 @@ authors = [{ name = "evnchn" }]
 keywords = ["nicegui", "pyodide", "pyscript", "wasm", "browser", "webassembly"]
 # Pinned to a nicegui range: the shipped static/nicegui.js is a pyodide-patched
 # copy of that release's nicegui.js. Widen only after re-checking the JS delta.
-dependencies = ["nicegui>=4.0,<4.1"]
+dependencies = ["nicegui>=4.2,<4.3"]
 
 [project.optional-dependencies]
 build = ["build>=1.0"]

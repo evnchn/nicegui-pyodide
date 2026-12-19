@@ -61,10 +61,10 @@ PYSCRIPT_CONFIG = {'packages': ['micropip'], 'files': {'./app.py': './app.py'}}
 
 # The shipped static/nicegui.js is patched from this exact NiceGUI release. Building
 # against a different patch release risks a client/JS protocol mismatch → warn loudly.
-TESTED_NICEGUI = '4.0.0'
+TESTED_NICEGUI = '4.2.0'
 # The whole dependency pin the warning below must cover: any version in this range other
 # than TESTED_NICEGUI ships JS that was never regenerated for it.
-SUPPORTED_NICEGUI = 'nicegui>=4.0,<4.1'
+SUPPORTED_NICEGUI = 'nicegui>=4.2,<4.3'
 
 
 def _nicegui_meta():
@@ -302,6 +302,15 @@ def build_wheels(out: Path) -> tuple[str, str]:
         f'nicegui/{d.relative_to(pkg).as_posix()}/.nicegui-pyodide-keep': b''
         for d in pkg.glob('elements/*/dist') if d.is_dir()
     }
+    # Top-level modules the real wheel ships beside the package (4.2: _nicegui_worker.py,
+    # imported unconditionally by nicegui/run.py). Re-zipping only nicegui/ would drop them.
+    import importlib.metadata as im  # pylint: disable=import-outside-toplevel
+    try:
+        dist_files = im.files('nicegui') or []
+    except im.PackageNotFoundError:
+        dist_files = []
+    esm_keeps.update({f.name: Path(f.locate()).read_bytes()
+                      for f in dist_files if len(f.parts) == 1 and f.suffix == '.py'})
     _build_wheel_from_dir(pkg, 'nicegui', 'nicegui', version, metadata, {}, _keep_nicegui,
                           out / nicegui_wheel, extra_files=esm_keeps)
 

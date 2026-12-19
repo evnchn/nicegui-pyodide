@@ -15,6 +15,16 @@ if TYPE_CHECKING:
 ELEMENTS_DIR = Path(nicegui.__file__).parent / 'elements'
 
 
+class _FlushTrigger:
+    """Stands in for stock ``Outbox._enqueue_event``: inherited ``enqueue_*`` call its ``.set()``."""
+
+    def __init__(self, outbox: PyodideOutbox) -> None:
+        self._outbox = outbox
+
+    def set(self) -> None:
+        self._outbox._set_enqueue_event()  # pylint: disable=protected-access
+
+
 class PyodideOutbox(Outbox):
     """Outbox for Pyodide mode with microtask-based auto-flush.
 
@@ -45,7 +55,7 @@ class PyodideOutbox(Outbox):
         self.next_message_id: int = 0
         self._loaded_components: set[str] = set()
         self._should_stop = False
-        self._enqueue_event = None
+        self._enqueue_event = _FlushTrigger(self)
         self._flush_pending = False
 
     def _set_enqueue_event(self) -> None:
