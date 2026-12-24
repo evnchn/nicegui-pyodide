@@ -334,7 +334,7 @@ def copy_templates(out: Path, nicegui_wheel: str, self_wheel: str, *,
     install_args = DEFAULT_INSTALL_ARGS
     if self_hosted:
         subs = vendor_pkgs.vendor(out, html)
-        cdn = f'<script type="module" src="https://pyscript.net/releases/{subs["pyscript_release"]}/core.js">'
+        cdn = f'<script type="module" src="{subs["pyscript_cdn"]}core.js">'
         py_tag = '<script type="py" src="entrypoint.py" config="pyscript.toml">'
         if cdn not in html or py_tag not in html:
             sys.exit('Could not find the PyScript <script> tags to point at the vendored copies.')

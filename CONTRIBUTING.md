@@ -93,7 +93,8 @@ the next release bump starts clean again.
 `--self-hosted` mirrors PyScript, Pyodide and a few PyPI wheels into the build
 (`nicegui_pyodide/build/vendor.py`). Two pins matter:
 
-* the **PyScript release** lives in `templates/index.html` — that single URL is the
+* the **PyScript release** (the npm version of `@pyscript/core`, served by jsDelivr)
+  lives in `templates/index.html` — that single URL is the
   source of truth, and the Pyodide version is read back out of the downloaded bundle,
   so bumping PyScript is usually a one-line change. Usually: Pyodide's own file layout
   can move under you (314 renamed `pyodide.asm.js` to `pyodide.asm.mjs`), which shows up

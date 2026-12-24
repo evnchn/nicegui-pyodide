@@ -59,8 +59,8 @@ just assembles the dir and you serve it however you like
 
 ### Offline / air-gapped builds
 
-By default the page still loads PyScript from `pyscript.net`, Pyodide from
-`cdn.jsdelivr.net` and a handful of pure-Python wheels from PyPI — so the
+By default the page still loads PyScript and Pyodide from `cdn.jsdelivr.net`
+and a handful of pure-Python wheels from PyPI — so the
 "no server" demo is not yet a *no network* demo. `--self-hosted` mirrors all three
 into the output dir and rewrites the page to use them:
 
