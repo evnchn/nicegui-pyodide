@@ -203,6 +203,9 @@ def prepare_components(out: Path) -> None:
         imports[esm.name + '/'] = f'./esm/{esm.name}/'
 
     imports['dompurify'] = './static/dompurify.mjs'
+    # markdown.js, table.js and notification.js import ../../static/, one level above the
+    # build. A domain root clamps that back; in a subfolder (GitHub Pages) it 404s.
+    imports['../static/'] = './static/'
     importmap = {'imports': dict(sorted(imports.items()))}
     tag = f'<script type="importmap">\n{json_mod.dumps(importmap, indent=2)}\n    </script>'
     html_path = out / 'index.html'

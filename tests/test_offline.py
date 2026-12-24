@@ -149,6 +149,36 @@ def test_default_build_boots_from_jsdelivr_and_pypi_alone(page, cdn_dist):
         httpd.shutdown()
 
 
+SUBFOLDER_APP = '''\
+import nicegui_pyodide  # noqa: F401
+from nicegui import Client, ui
+from nicegui_pyodide import page
+
+with Client(page('/')) as client:
+    ui.markdown('some **markdown**')
+    ui.table(rows=[{'name': 'a table row'}])
+    ui.button('Click me', on_click=lambda: ui.notification('a notification', timeout=None))
+'''
+
+
+def test_app_works_in_a_subfolder(page, offline_dist, tmp_path):
+    """GitHub Pages serves a project at /<repo>/, not at the domain root."""
+    shutil.copytree(offline_dist, tmp_path / 'repo')
+    (tmp_path / 'repo' / 'app.py').write_text(SUBFOLDER_APP)
+    httpd, base_url = _serve(tmp_path)
+    try:
+        missing: list[str] = []
+        page.on('response', lambda r: missing.append(r.url) if r.status >= 400 and 'favicon' not in r.url else None)
+        page.goto(f'{base_url}/repo/', wait_until='domcontentloaded')
+        page.locator('#app button', has_text='Click me').click(timeout=60_000)
+        page.get_by_text('a notification').wait_for(timeout=15_000)
+        page.get_by_text('a table row').wait_for(timeout=15_000)
+        assert page.locator('strong', has_text='markdown').count() == 1
+        assert not missing, 'files outside the build: ' + ', '.join(missing)
+    finally:
+        httpd.shutdown()
+
+
 def test_cdn_build_cannot_boot_offline(page, cdn_dist):
     """Instrument check — proves the request blocking above is real."""
     httpd, base_url = _serve(cdn_dist)

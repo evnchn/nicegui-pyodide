@@ -55,7 +55,8 @@ nicegui-pyodide-build ./dist --serve   # build + serve → http://localhost:8080
 
 `--serve` builds *and* serves in one step; without it, `nicegui-pyodide-build ./dist`
 just assembles the dir and you serve it however you like
-(`python -m http.server -d ./dist 8080`).
+(`python -m http.server -d ./dist 8080`). Any static host works, also in a subfolder
+such as a GitHub Pages project site.
 
 ### Offline / air-gapped builds
 
