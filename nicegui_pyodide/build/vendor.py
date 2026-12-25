@@ -1,8 +1,8 @@
 """Vendor the runtime CDN assets so a built demo loads with no network at all.
 
-The stock build leaves three live CDN dependencies in the page: PyScript core
-(``pyscript.net``), the Pyodide runtime PyScript pulls in turn (``cdn.jsdelivr.net``),
-and the pure-Python wheels ``micropip`` fetches from PyPI. ``--self-hosted`` mirrors
+The stock build leaves three live downloads in the page: PyScript core and the Pyodide
+runtime it pulls in turn (both ``cdn.jsdelivr.net``), and the pure-Python wheels
+``micropip`` fetches from PyPI. ``--self-hosted`` mirrors
 all three into ``<outdir>/pyscript/`` and rewrites the page to point at them.
 
 Pointing PyScript at the local interpreter uses its documented ``interpreter`` config
@@ -59,7 +59,9 @@ PYODIDE_LOADER = 'pyodide.mjs'
 PYODIDE_FILES = ['pyodide.asm.wasm', 'python_stdlib.zip', 'pyodide-lock.json']
 PYODIDE_PACKAGES = ['micropip', 'packaging']
 
-_PYSCRIPT_SRC_RE = re.compile(r'https://pyscript\.net/releases/([0-9][^/"\']*)/core\.js')
+PYSCRIPT_CDN = 'https://cdn.jsdelivr.net/npm/@pyscript/core@{}/dist/'
+_PYSCRIPT_SRC_RE = re.compile(
+    re.escape(PYSCRIPT_CDN).replace(r'\{\}', r'([0-9][^/"\']*)') + r'core\.js')
 # PyScript hardcodes the Pyodide it was built against as a default parameter:
 #   type:"pyodide",module:(v="314.0.3")=>`https://cdn.jsdelivr.net/pyodide/v${v}/full/pyodide.mjs`
 # A looser `cdn.jsdelivr.net/pyodide/v<ver>/` pattern used to sit behind this one as a
@@ -80,7 +82,6 @@ _CSS_URL_RE = re.compile(r'url\(\s*["\']?(\.{1,2}/[A-Za-z0-9_./@-]+)["\']?\s*\)'
 
 
 def _get(url: str) -> bytes:
-    # pyscript.net's CDN 403s the default ``Python-urllib`` agent.
     req = urllib.request.Request(url, headers={'User-Agent': 'nicegui-pyodide-build'})
     with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310  (https, fixed hosts)
         return r.read()
@@ -109,7 +110,7 @@ def pyscript_release(html: str) -> str:
     """Return the PyScript release pinned by ``index.html`` (the single source of truth)."""
     m = _PYSCRIPT_SRC_RE.search(html)
     if not m:
-        raise RuntimeError('No pyscript.net release URL found in index.html — cannot self-host.')
+        raise RuntimeError('No PyScript CDN URL found in index.html — cannot self-host.')
     return m.group(1)
 
 
@@ -265,7 +266,7 @@ def vendor(out: Path, html: str) -> dict:
         shutil.rmtree(root)
     man = _Manifest(root)
     print(f'Vendoring runtime for offline use (PyScript {release})...')
-    _mirror_pyscript(f'https://pyscript.net/releases/{release}/', root, man)
+    _mirror_pyscript(PYSCRIPT_CDN.format(release), root, man)
     version = _pyodide_version(root)
     _mirror_pyodide(version, root / 'pyodide', man)
     wheels = _mirror_wheels(root / 'wheels', man)
@@ -283,6 +284,6 @@ def vendor(out: Path, html: str) -> dict:
         'core_js': './pyscript/core.js',
         'interpreter': './pyscript/pyodide/pyodide.mjs',
         'install_args': repr([f'./pyscript/wheels/{w}' for w in wheels]) + ', deps=False',
-        'pyscript_release': release,
+        'pyscript_cdn': PYSCRIPT_CDN.format(release),
         'pyodide_version': version,
     }

@@ -18,6 +18,7 @@ import threading
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -87,11 +88,11 @@ def cdn_dist(tmp_path_factory):
 
 def test_manifest_records_what_was_vendored(offline_dist):
     manifest = json.loads((offline_dist / 'pyscript' / 'MANIFEST.json').read_text())
-    assert manifest['pyscript_release'] == '2026.7.3'
+    assert manifest['pyscript_release'] == '0.7.31'
     # Derived, not configured: a pinned PyScript release implies exactly one Pyodide.
     # Asserted exactly, so picking up a different-but-still-bootable runtime goes red.
     # (Was `startswith('0.')` — the 0.2x.y scheme Pyodide left behind at 314.)
-    assert manifest['pyodide_version'] == '314.0.3'
+    assert manifest['pyodide_version'] == '314.0.2'
     assert manifest['files'], 'manifest lists no vendored files'
     for entry in manifest['files']:
         vendored = offline_dist / 'pyscript' / entry['path']
@@ -102,7 +103,7 @@ def test_manifest_records_what_was_vendored(offline_dist):
 
 def test_generated_page_has_no_remaining_cdn_urls(offline_dist):
     html = (offline_dist / 'index.html').read_text()
-    assert 'pyscript.net' not in html
+    assert 'cdn.jsdelivr.net' not in html
     assert 'offline src="./pyscript/core.js"' in html
     # the documented `interpreter` key, inline — the only form PyScript honours
     assert '"interpreter": "./pyscript/pyodide/pyodide.mjs"' in html
@@ -131,6 +132,49 @@ def test_self_hosted_build_boots_with_the_network_cut(page, offline_dist):
 
         assert not escaped, 'build still reached the network: ' + ', '.join(escaped)
         assert not errors, 'page errors while offline:\n' + '\n'.join(errors)
+    finally:
+        httpd.shutdown()
+
+
+def test_default_build_boots_from_jsdelivr_and_pypi_alone(page, cdn_dist):
+    """pyscript.net answers 403 to some networks, which left the page on "Loading..." for good."""
+    allowed = {'127.0.0.1', 'cdn.jsdelivr.net', 'pypi.org', 'files.pythonhosted.org'}
+    httpd, base_url = _serve(cdn_dist)
+    try:
+        page.route(lambda url: urlsplit(url).hostname not in allowed, lambda route: route.abort())
+        page.goto(f'{base_url}/index.html', wait_until='domcontentloaded')
+        page.locator('#app button', has_text='Click me').first.click(timeout=60_000)
+        page.wait_for_function("() => document.body.innerText.includes('Clicks: 1')", timeout=15_000)
+    finally:
+        httpd.shutdown()
+
+
+SUBFOLDER_APP = '''\
+import nicegui_pyodide  # noqa: F401
+from nicegui import Client, ui
+from nicegui_pyodide import page
+
+with Client(page('/')) as client:
+    ui.markdown('some **markdown**')
+    ui.table(rows=[{'name': 'a table row'}])
+    ui.button('Click me', on_click=lambda: ui.notification('a notification', timeout=None))
+'''
+
+
+def test_app_works_in_a_subfolder(page, offline_dist, tmp_path):
+    """GitHub Pages serves a project at /<repo>/, not at the domain root."""
+    shutil.copytree(offline_dist, tmp_path / 'repo')
+    (tmp_path / 'repo' / 'app.py').write_text(SUBFOLDER_APP)
+    httpd, base_url = _serve(tmp_path)
+    try:
+        missing: list[str] = []
+        page.on('response', lambda r: missing.append(r.url) if r.status >= 400 and 'favicon' not in r.url else None)
+        page.goto(f'{base_url}/repo/', wait_until='domcontentloaded')
+        page.locator('#app button', has_text='Click me').click(timeout=60_000)
+        page.get_by_text('a notification').wait_for(timeout=15_000)
+        page.get_by_text('a table row').wait_for(timeout=15_000)
+        assert page.locator('strong', has_text='markdown').count() == 1
+        assert not missing, 'files outside the build: ' + ', '.join(missing)
     finally:
         httpd.shutdown()
 

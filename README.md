@@ -55,12 +55,13 @@ nicegui-pyodide-build ./dist --serve   # build + serve → http://localhost:8080
 
 `--serve` builds *and* serves in one step; without it, `nicegui-pyodide-build ./dist`
 just assembles the dir and you serve it however you like
-(`python -m http.server -d ./dist 8080`).
+(`python -m http.server -d ./dist 8080`). Any static host works, also in a subfolder
+such as a GitHub Pages project site.
 
 ### Offline / air-gapped builds
 
-By default the page still loads PyScript from `pyscript.net`, Pyodide from
-`cdn.jsdelivr.net` and a handful of pure-Python wheels from PyPI — so the
+By default the page still loads PyScript and Pyodide from `cdn.jsdelivr.net`
+and a handful of pure-Python wheels from PyPI — so the
 "no server" demo is not yet a *no network* demo. `--self-hosted` mirrors all three
 into the output dir and rewrites the page to use them:
 
