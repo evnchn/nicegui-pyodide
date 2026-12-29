@@ -34,7 +34,7 @@ async function askEngine(request, clientId) {
       if (await self.clients.get(clientId)) return;
       clearInterval(watch);
       port1.postMessage("disconnect");
-    }, 100);
+    }, 20); // before a reloaded page connects
     port1.onmessage = ({ data }) => {
       if (data.status) {
         const hasBody = ![101, 204, 205, 304].includes(data.status) && request.method !== "HEAD";
