@@ -12,10 +12,12 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import sys
+import time
 import types
 from concurrent.futures import ThreadPoolExecutor
+from email.utils import parsedate_to_datetime
 from http.client import responses
-from http.cookies import Morsel, SimpleCookie
+from http.cookies import SimpleCookie
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -42,14 +44,31 @@ addEventListener("click", async (event) => {
 }, true);
 </script>'''
 
+# Only one tab can hold these locks, and they are free again when it is closed. The name of the second one tells
+# the service worker which tab that is. It has to provide this id, because a lock's clientId is a different one in Chrome.
+_CLAIM = '''async () => {
+  const lock = (name) => new Promise((resolve) => navigator.locks.request(name, { ifAvailable: true }, (lock) => {
+    resolve(lock !== null);
+    return lock && new Promise(() => {});
+  }));
+  if (!(await lock("nicegui-engine"))) return false;
+  const { port1, port2 } = new MessageChannel();
+  const id = new Promise((resolve) => (port1.onmessage = ({ data }) => resolve(data)));
+  (await navigator.serviceWorker.ready).active.postMessage("id", [port2]);
+  return lock(`nicegui-engine ${await id}`);
+}'''
+
 _app: Any = None
+_claim: asyncio.Task | None = None
+_ready: asyncio.Future | None = None
 _lifespan: asyncio.Task | None = None
 _stop: asyncio.Event | None = None
-_cookies: dict[tuple[str, str], Morsel] = {}  # by name and path; the browser neither shows cookies to a service worker nor stores the ones it answers with
+_cookies: dict[tuple[str, str], tuple[str, float]] = {}  # value and expiry by name and path; the browser neither shows cookies to a service worker nor stores the ones it answers with
 
 
 def install() -> None:
     """Make ``import nicegui`` and ``ui.run()`` work in the browser."""
+    global _claim  # pylint: disable=global-statement
     roots = {name for name in _STUB_ROOTS if not _real_importable(name)}
     modules = {name for name in _STUB_MODULES if not _real_importable(name)}
     sys.meta_path.insert(0, _StubFinder(roots, modules))
@@ -74,6 +93,22 @@ def install() -> None:
     navigator.serviceWorker.addEventListener('message', create_proxy(
         lambda event: asyncio.ensure_future(_handle(event.data, event.ports[0]))))
     navigator.serviceWorker.startMessages()
+    _claim = asyncio.ensure_future(_claim_origin())
+
+
+async def _claim_origin() -> None:
+    from js import location  # type: ignore
+    from pyodide.code import run_js  # type: ignore
+    if not await run_js(_CLAIM)():
+        location.replace(wanted_path())  # another tab already runs the server, so this one only shows the page
+        await asyncio.Event().wait()
+
+
+def wanted_path() -> str:
+    """Return the path the user asked for before the service worker sent them to the engine."""
+    from js import location  # type: ignore
+    path = unquote(location.search[1:])
+    return path if path.startswith('/') and not path.startswith('//') else '/'
 
 
 def _fake_ssl() -> types.ModuleType:
@@ -105,16 +140,24 @@ def _run(server, sockets=None) -> None:  # pylint: disable=unused-argument
 
 async def start() -> None:
     """Run the app's startup, once per ``ui.run()``."""
-    global _lifespan, _stop  # pylint: disable=global-statement
-    if _lifespan is not None:
+    global _lifespan, _ready, _stop  # pylint: disable=global-statement
+    if _claim is not None:
+        await _claim
+    if _lifespan is not None and _ready is not None:
+        await asyncio.shield(_ready)
         return
-    ready = asyncio.Event()
+    ready = _ready = asyncio.get_running_loop().create_future()
     _stop = asyncio.Event()
 
     async def send(message: dict) -> None:
         if message['type'].endswith('.failed'):
-            print('NiceGUI startup failed:', message.get('message'), file=sys.stderr)
-        ready.set()
+            print('NiceGUI failed:', message.get('message'), file=sys.stderr)
+        if ready.done():
+            return
+        if message['type'] == 'lifespan.startup.failed':
+            ready.set_exception(RuntimeError('NiceGUI failed to start'))
+        else:
+            ready.set_result(None)
 
     messages = iter(['lifespan.startup', 'lifespan.shutdown'])
 
@@ -125,7 +168,7 @@ async def start() -> None:
         return {'type': message}
 
     _lifespan = asyncio.ensure_future(_app({'type': 'lifespan', 'asgi': {'version': '3.0'}, 'state': {}}, receive, send))
-    await ready.wait()
+    await asyncio.shield(ready)
 
 
 async def stop() -> None:
@@ -135,7 +178,7 @@ async def stop() -> None:
     if lifespan is None or _stop is None:
         return
     _stop.set()
-    await lifespan
+    await asyncio.wait([lifespan])  # does not raise if the startup failed
     if _lifespan is lifespan:  # otherwise a concurrent call was faster
         _app = _lifespan = None
 
@@ -152,25 +195,30 @@ async def _handle(request: Any, port: Any) -> None:
         post({'status': 503, 'headers': []})
         post({'end': True})
         return
-    await start()
 
     url = urlsplit(request.url)
     headers = [(str(name).lower(), str(value)) for name, value in request.headers.to_py()]
     body = request.body.to_bytes() if request.body else b''
     headers += [('host', url.netloc), ('content-length', str(len(body)))]  # which a service worker cannot see
     if not request.fromEngine:  # Python's own HTTP clients are not the user's browser
-        cookies = [f'{name}={morsel.coded_value}' for (name, path), morsel in _cookies.items()
-                   if f'{url.path}/'.startswith(f'{path.rstrip("/")}/')]
+        cookies = [f'{name}={value}' for (name, path), (value, expires) in _cookies.items()
+                   if expires > time.time() and f'{url.path}/'.startswith(f'{path.rstrip("/")}/')]
         if cookies:
             headers.append(('cookie', '; '.join(cookies)))
     scope = {
-        'type': 'http', 'asgi': {'version': '3.0', 'spec_version': '2.4'}, 'http_version': '1.1',
+        'type': 'http', 'asgi': {'version': '3.0', 'spec_version': '2.3'}, 'http_version': '1.1',
         'method': request.method, 'scheme': url.scheme, 'server': (url.hostname, url.port or 80), 'client': ('127.0.0.1', 0),
         'path': unquote(url.path), 'raw_path': url.path.encode(), 'query_string': url.query.encode(), 'root_path': '',
         'headers': [(name.encode('latin-1'), value.encode('latin-1')) for name, value in headers], 'state': {},
     }
     incoming: asyncio.Queue = asyncio.Queue()
     incoming.put_nowait({'type': 'http.request', 'body': body, 'more_body': False})
+
+    async def receive() -> dict:
+        message = await incoming.get()
+        if message['type'] == 'http.disconnect':
+            incoming.put_nowait(message)  # for everybody else who asks
+        return message
 
     @create_proxy
     def on_disconnect(_) -> None:
@@ -203,7 +251,8 @@ async def _handle(request: Any, port: Any) -> None:
                 completed = True
 
     try:
-        await _app(scope, incoming.get, send)
+        await start()
+        await _app(scope, receive, send)
     except Exception:  # pylint: disable=broad-exception-caught  # as uvicorn does
         import logging
         logging.getLogger('uvicorn.error').exception('Exception in ASGI application')
@@ -219,8 +268,12 @@ async def _handle(request: Any, port: Any) -> None:
 
 def _store_cookie(header: str) -> None:
     for name, morsel in SimpleCookie(header).items():
-        key = name, morsel['path'] or '/'
-        if morsel['max-age'] == '0' or morsel['expires'].startswith('Thu, 01 Jan 1970'):
-            _cookies.pop(key, None)
-        else:
-            _cookies[key] = morsel
+        expires = float('inf')
+        try:
+            if morsel['max-age']:
+                expires = time.time() + int(morsel['max-age'])
+            elif morsel['expires']:
+                expires = parsedate_to_datetime(morsel['expires']).timestamp()
+        except ValueError:
+            pass  # browsers ignore such an attribute, too
+        _cookies[name, morsel['path'] or '/'] = morsel.coded_value, expires

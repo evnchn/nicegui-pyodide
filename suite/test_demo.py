@@ -96,6 +96,13 @@ def test_pages_storage_and_deep_link(browser, serve):
     find(browser, 'visit 2')
     assert not requests, 'the pages must not need the file server'
 
+    first = browser.current_window_handle
+    browser.switch_to.new_window('tab')
+    browser.get(f'{url}/__engine/')  # a second engine makes way for the first
+    find(browser, 'visit 3')
+    browser.close()
+    browser.switch_to.window(first)
+
     browser.get(f'{url}/second/1')  # the only tab, so this also closes the server
     browser.switch_to.frame(browser.find_element(By.TAG_NAME, 'iframe'))
     find(browser, 'number 2')

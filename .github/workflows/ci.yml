@@ -78,7 +78,7 @@ jobs:
           git checkout nicegui_pyodide/server.py
       - name: What NiceGUI's tests cannot cover
         run: |
-          python suite/run.py suite/own_tests.txt --inputs inputs --out own.json --at-least 5
+          python suite/run.py suite/own_tests.txt --inputs inputs --out own.json --at-least 10
           INPUTS=$PWD/inputs pytest -q suite/test_demo.py
       - name: Run all tests
         run: python suite/run.py suite/tests.txt --inputs inputs --shards 3 --at-least 835

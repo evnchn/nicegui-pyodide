@@ -3,3 +3,8 @@ tests/test_server_mode.py::test_cookie_path
 tests/test_server_mode.py::test_background_task_does_not_hold_the_response
 tests/test_server_mode.py::test_page_from_the_back_button_is_alive
 tests/test_server_mode.py::test_closed_page_is_noticed_at_once
+tests/test_server_mode.py::test_expired_cookies
+tests/test_server_mode.py::test_stream_ends_with_its_reader
+tests/test_server_mode.py::test_own_request_does_not_hide_the_error_of_a_page
+tests/test_server_mode.py::test_every_start_waits_for_the_startup[complete]
+tests/test_server_mode.py::test_every_start_waits_for_the_startup[failed]

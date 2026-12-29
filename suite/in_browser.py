@@ -11,7 +11,6 @@ import runpy
 import sys
 import threading
 import time
-from urllib.parse import unquote
 
 from js import URL, Object, fetch, location  # type: ignore
 from pyodide.ffi import can_run_sync, run_sync, to_js  # type: ignore
@@ -84,8 +83,6 @@ def _make_driver():
                 return {'value': None}  # this tab would die with the driver; run.py quits it
             if command == 'uploadFile':
                 return {'value': run_sync(_post('upload', params['file']))}
-            if command == 'deleteAllCookies' or 'clearDataForOrigin' in str(params):
-                sys.modules['nicegui_pyodide.server']._cookies.clear()  # the app's cookies are not in Chrome's jar
             result = super().execute(command, params)
             if command == 'getLog':
                 # Python's own requests leave from the engine tab, so their errors end up in Chrome's console, too
@@ -158,6 +155,12 @@ def _use_server() -> None:
     from nicegui.testing import screen_plugin
     screen_plugin.WebDriver = lambda **_: _make_driver()  # type: ignore
     screen_module.threading.Event = _Event  # type: ignore[misc]
+    reset_browser_state = screen_plugin._reset_browser_state
+
+    def reset(driver) -> None:
+        reset_browser_state(driver)
+        server._cookies.clear()  # not in Chrome's jar; only between tests, because a user cannot do this
+    screen_plugin._reset_browser_state = reset
 
     def start_server(self, timeout: float = 3.0) -> None:  # pylint: disable=unused-argument
         main_path = screen_module.get_path_to_main_file(self.pytest_request) if self.pytest_request else None
@@ -234,8 +237,7 @@ async def _run_script(source: str) -> None:
     await server.start()
     document.getElementById('loading').remove()
     frame = document.createElement('iframe')
-    wanted = unquote(location.search[1:])  # set by the service worker
-    frame.src = wanted if wanted.startswith('/') and not wanted.startswith('//') else '/'
+    frame.src = server.wanted_path()
     document.body.append(frame)
 
 

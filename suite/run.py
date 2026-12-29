@@ -237,11 +237,15 @@ def main() -> None:
         thread.start()
     for thread in threads:
         thread.join()
+    for test in tests:
+        results.setdefault(test, {'outcome': 'not run', 'seconds': 0, 'text': 'its shard died'})
     failed = {test: result for test, result in results.items() if result['outcome'] not in {'passed', 'xfailed'}}
     for test, result in failed.items():
         print(f'{result["outcome"]:11} {test}')
     passed = len(results) - len(failed)
-    print(f'{passed} of {len(results)} passed ({passed / len(results):.1%}) in {time.time() - start:.0f} s')
+    expected = sum(result['outcome'] == 'xfailed' for result in results.values())
+    print(f'{passed} of {len(results)} passed ({passed / len(results):.1%}) in {time.time() - start:.0f} s'
+          + (f', including {expected} expected to fail' if expected else ''))
     if passed < args.at_least:
         sys.exit(f'expected at least {args.at_least}')
 

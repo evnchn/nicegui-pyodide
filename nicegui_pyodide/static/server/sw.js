@@ -4,6 +4,7 @@ const ENGINE = new URL("__engine/", self.registration.scope).pathname;
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener("message", (event) => event.ports[0].postMessage(event.source.id));
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith(ENGINE)) return;
@@ -12,8 +13,9 @@ self.addEventListener("fetch", (event) => {
 
 async function askEngine(request, clientId) {
   // looked up on every request, because the browser may restart this worker and drop its state at any time
-  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  const engine = windows.find((client) => new URL(client.url).pathname.startsWith(ENGINE));
+  const { held } = await navigator.locks.query();
+  const id = held.find((lock) => lock.name.startsWith("nicegui-engine "))?.name.split(" ")[1];
+  const engine = id && (await self.clients.get(id));
   if (!engine && request.mode === "navigate") {
     const { pathname, search } = new URL(request.url);
     return Response.redirect(`${ENGINE}?${encodeURIComponent(pathname + search)}`);
@@ -36,7 +38,12 @@ async function askEngine(request, clientId) {
     port1.onmessage = ({ data }) => {
       if (data.status) {
         const hasBody = ![101, 204, 205, 304].includes(data.status) && request.method !== "HEAD";
-        const source = { start: (controller) => (stream = controller), cancel: () => port1.postMessage("disconnect") };
+        const cancel = () => {
+          stream = null;
+          clearInterval(watch);
+          port1.postMessage("disconnect");
+        };
+        const source = { start: (controller) => (stream = controller), cancel };
         const { status, statusText } = data;
         const headers = new Headers(data.headers);
         resolve(new Response(hasBody ? new ReadableStream(source) : null, { status, statusText, headers }));
