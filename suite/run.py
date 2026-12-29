@@ -140,7 +140,9 @@ class Shard:
     def start_chrome(self) -> None:
         options = webdriver.ChromeOptions()
         options.binary_location = os.environ.get('CHROME_BINARY_LOCATION', '')
-        for flag in ('headless', 'no-sandbox', 'window-size=600x600', 'use-gl=angle', 'disable-search-engine-choice-screen', 'blink-settings=preferredColorScheme=1',
+        # like NiceGUI's own nicegui_chrome_options, whose runners on GitHub have no GPU either
+        graphics = ('disable-gpu', 'enable-unsafe-swiftshader') if 'GITHUB_ACTIONS' in os.environ else ('use-gl=angle',)
+        for flag in (*graphics, 'headless', 'no-sandbox', 'disable-dev-shm-usage', 'window-size=600x600', 'disable-search-engine-choice-screen', 'blink-settings=preferredColorScheme=1',
                      'disable-background-timer-throttling', 'disable-backgrounding-occluded-windows', 'disable-renderer-backgrounding'):
             options.add_argument(flag)
         options.add_experimental_option('prefs', {'download.default_directory': str(self.downloads),

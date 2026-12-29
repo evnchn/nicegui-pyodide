@@ -1,4 +1,5 @@
 tests/test_server_mode.py::test_unknown_status_code
-tests/test_server_mode.py::test_broken_stream_is_not_complete
 tests/test_server_mode.py::test_cookie_path
+tests/test_server_mode.py::test_background_task_does_not_hold_the_response
+tests/test_server_mode.py::test_page_from_the_back_button_is_alive
 tests/test_server_mode.py::test_closed_page_is_noticed_at_once

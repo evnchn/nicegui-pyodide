@@ -43,8 +43,7 @@ async function askEngine(request, clientId) {
       } else if (data.chunk) stream?.enqueue(data.chunk);
       else {
         clearInterval(watch);
-        if (data.broken) stream?.error(new Error("The server failed while sending this response."));
-        else stream?.close();
+        stream?.close();
       }
     };
     request.signal.addEventListener("abort", () => port1.postMessage("disconnect"));

@@ -24,6 +24,8 @@ from ._shims import _STUB_MODULES, _StubFinder, _real_importable
 _STUB_ROOTS = {'watchfiles'}  # native code for auto-reload, which needs processes
 
 _PAGE_SCRIPT = b'''<script>
+// Without a WebSocket, Chrome may keep a page for the back button, but its connection to the server is gone.
+addEventListener("pageshow", (event) => event.persisted && location.reload());
 // Chrome loads the target of <a download> from the network, past the service worker, so fetch it and save the result.
 addEventListener("click", async (event) => {
   const link = event.target.closest?.("a[download]");
@@ -178,11 +180,11 @@ async def _handle(request: Any, port: Any) -> None:
             # the page is gone; a closed WebSocket would tell the server at once, an abandoned poll does not
             asyncio.ensure_future(core.sio.eio.disconnect(query['sid'][0]))
     port.onmessage = on_disconnect
-    started = False
+    started = completed = False
     is_page = False
 
     async def send(message: dict) -> None:
-        nonlocal started, is_page
+        nonlocal started, completed, is_page
         if message['type'] == 'http.response.start':
             started = True
             pairs = [(name.decode('latin-1'), value.decode('latin-1')) for name, value in message.get('headers', [])]
@@ -194,8 +196,11 @@ async def _handle(request: Any, port: Any) -> None:
         elif message['type'] == 'http.response.body':
             if message.get('body'):
                 post({'chunk': message['body']})
-            if is_page and not message.get('more_body'):
-                post({'chunk': _PAGE_SCRIPT})
+            if not message.get('more_body'):
+                if is_page:
+                    post({'chunk': _PAGE_SCRIPT})
+                post({'end': True})
+                completed = True
 
     try:
         await _app(scope, incoming.get, send)
@@ -205,11 +210,8 @@ async def _handle(request: Any, port: Any) -> None:
         if not started:
             post({'status': 500, 'headers': [('content-type', 'text/plain')]})
             post({'chunk': b'Internal Server Error'})
+        if not completed:
             post({'end': True})
-        else:
-            post({'broken': True})
-    else:
-        post({'end': True})
     finally:
         port.onmessage = None
         on_disconnect.destroy()
