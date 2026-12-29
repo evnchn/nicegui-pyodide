@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from js import Object, fetch, location  # type: ignore
+from js import URL, Object, fetch, location  # type: ignore
 from pyodide.ffi import can_run_sync, run_sync, to_js  # type: ignore
 
 JOB: dict = {}
@@ -46,7 +46,7 @@ def _track_failed_requests() -> None:
 
     def track(response) -> None:
         if response.status_code >= 400:
-            _failed_requests.append(str(response.url))
+            _failed_requests.append(URL.new(str(response.url)).href)
 
     send, async_send = httpx2.Client.send, httpx2.AsyncClient.send
 
@@ -82,6 +82,8 @@ def _make_driver():
                 return {'value': None}  # this tab would die with the driver; run.py quits it
             if command == 'uploadFile':
                 return {'value': run_sync(_post('upload', params['file']))}
+            if command == 'deleteAllCookies' or 'clearDataForOrigin' in str(params):
+                sys.modules['nicegui_pyodide.server']._cookies.clear()  # the app's cookies are not in Chrome's jar
             result = super().execute(command, params)
             if command == 'getLog':
                 # Python's own requests leave from the engine tab, so their errors end up in Chrome's console, too
@@ -96,6 +98,8 @@ def _make_driver():
             return result
 
         def _request(self, method, url, body=None):
+            if JOB['mac'] and url.endswith('/actions'):
+                body = body.replace('\\ue009', '\\ue03d')  # Python sees no macOS here, but Chrome expects Cmd, not Ctrl
             return json.loads(run_sync(_post('webdriver', [method, url, body])))
 
     class Driver(ChromiumDriver):
@@ -167,6 +171,7 @@ def _use_server() -> None:
     def stop_server(self) -> None:
         self.close()
         self.caplog.clear()
+        screen_module.Server.instance.should_exit = True
         run_sync(server.stop())
 
     Screen.start_server = start_server  # type: ignore[method-assign]

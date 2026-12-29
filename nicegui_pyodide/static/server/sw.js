@@ -20,12 +20,12 @@ async function askEngine(request, clientId) {
   const { port1, port2 } = new MessageChannel();
   return new Promise((resolve) => {
     let stream;
-    // Chrome does not abort the requests of a page that was closed, so look whether it is still there
+    // Chrome does not abort the requests of a page that was left, so look whether it is still there
     const watch = clientId && request.mode !== "navigate" && setInterval(async () => {
       if (await self.clients.get(clientId)) return;
       clearInterval(watch);
       port1.postMessage("disconnect");
-    }, 250);
+    }, 100);
     port1.onmessage = ({ data }) => {
       if (data.status) {
         const hasBody = ![101, 204, 205, 304].includes(data.status) && request.method !== "HEAD";
@@ -42,6 +42,7 @@ async function askEngine(request, clientId) {
     request.signal.addEventListener("abort", () => port1.postMessage("disconnect"));
     const { method, url, headers } = request;
     const navigate = request.mode === "navigate";
-    engine.postMessage({ method, url, headers: [...headers], body, navigate }, [port2]);
+    const fromEngine = clientId === engine.id;
+    engine.postMessage({ method, url, headers: [...headers], body, navigate, fromEngine }, [port2]);
   });
 }

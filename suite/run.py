@@ -11,6 +11,7 @@ import queue
 import re
 import shutil
 import signal
+import sys
 import tempfile
 import threading
 import time
@@ -149,7 +150,7 @@ class Shard:
         self.start_chrome()
         engine = self.driver.current_window_handle
         self.job = {'tests': tests, 'session': self.driver.session_id, 'capabilities': self.driver.capabilities,
-                    'engine': engine, 'packages': self.args.packages,
+                    'engine': engine, 'mac': sys.platform == 'darwin', 'packages': self.args.packages,
                     'design': 'bridge' if self.args.bridge else 'server'}
         self.driver.get(f'http://localhost:{self.httpd.server_address[1]}/{"index.html" if self.args.bridge else "__engine/"}')
         if not self.args.bridge:

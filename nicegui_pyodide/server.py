@@ -13,6 +13,7 @@ import asyncio
 import contextvars
 import sys
 import types
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from typing import Any
@@ -22,8 +23,8 @@ from ._shims import _STUB_MODULES, _StubFinder, _real_importable
 
 _STUB_ROOTS = {'watchfiles'}  # native code for auto-reload, which needs processes
 
-# Chrome loads the target of <a download> from the network, past the service worker, so fetch it and save the result.
-_DOWNLOAD_SCRIPT = b'''<script>
+_PAGE_SCRIPT = b'''<script>
+// Chrome loads the target of <a download> from the network, past the service worker, so fetch it and save the result.
 addEventListener("click", async (event) => {
   const link = event.target.closest?.("a[download]");
   if (!link || link.origin !== location.origin || link.protocol === "blob:") return;
@@ -79,10 +80,20 @@ def _run(server, sockets=None) -> None:  # pylint: disable=unused-argument
     """Replace ``uvicorn.Server.run``: start the app and return, the event loop is already running."""
     global _app  # pylint: disable=global-statement
     from nicegui import core
+    from nicegui import run as nicegui_run
+    nicegui_run._create_process_pool = ThreadPoolExecutor  # type: ignore  # never starts a thread, Pyodide's event loop runs all inline
     core.app.config.socket_io_js_transports = ['polling']  # a service worker never sees WebSockets
     _app = server.config.app
     server.started = True
-    asyncio.ensure_future(start())
+
+    async def serve() -> None:
+        await start()
+        lifespan = _lifespan
+        while _lifespan is lifespan:
+            if server.should_exit:  # set by app.shutdown()
+                await stop()
+            await asyncio.sleep(0.1)
+    asyncio.ensure_future(serve())
 
 
 async def start() -> None:
@@ -113,10 +124,13 @@ async def start() -> None:
 async def stop() -> None:
     """Run the app's shutdown, after which ``ui.run()`` can start another one."""
     global _app, _lifespan  # pylint: disable=global-statement
-    if _lifespan is not None and _stop is not None:
-        _stop.set()
-        await _lifespan
-    _app = _lifespan = None
+    lifespan = _lifespan
+    if lifespan is None or _stop is None:
+        return
+    _stop.set()
+    await lifespan
+    if _lifespan is lifespan:  # otherwise a concurrent call was faster
+        _app = _lifespan = None
 
 
 async def _handle(request: Any, port: Any) -> None:
@@ -137,7 +151,7 @@ async def _handle(request: Any, port: Any) -> None:
     headers = [(str(name).lower(), str(value)) for name, value in request.headers.to_py()]
     body = request.body.to_bytes() if request.body else b''
     headers += [('host', url.netloc), ('content-length', str(len(body)))]  # which a service worker cannot see
-    if _cookies:
+    if _cookies and not request.fromEngine:  # Python's own HTTP clients are not the user's browser
         headers.append(('cookie', '; '.join(f'{name}={morsel.coded_value}' for name, morsel in _cookies.items())))
     scope = {
         'type': 'http', 'asgi': {'version': '3.0', 'spec_version': '2.4'}, 'http_version': '1.1',
@@ -165,7 +179,7 @@ async def _handle(request: Any, port: Any) -> None:
             started = True
             pairs = [(name.decode('latin-1'), value.decode('latin-1')) for name, value in message.get('headers', [])]
             for name, value in pairs:
-                if name.lower() == 'set-cookie':
+                if name.lower() == 'set-cookie' and not request.fromEngine:
                     _store_cookie(value)
             is_page = request.navigate and dict(pairs).get('content-type', '').startswith('text/html')
             post({'status': message['status'], 'statusText': HTTPStatus(message['status']).phrase, 'headers': pairs})
@@ -173,7 +187,7 @@ async def _handle(request: Any, port: Any) -> None:
             if message.get('body'):
                 post({'chunk': message['body']})
             if is_page and not message.get('more_body'):
-                post({'chunk': _DOWNLOAD_SCRIPT})
+                post({'chunk': _PAGE_SCRIPT})
 
     try:
         await _app(scope, incoming.get, send)
