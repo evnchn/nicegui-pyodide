@@ -7,3 +7,5 @@ pyodide-dist/
 .venv/
 *.whl
 .DS_Store
+inputs/
+results.json

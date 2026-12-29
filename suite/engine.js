@@ -12,5 +12,6 @@ try {
   py.globals.set("job", py.toPy(job));
   await py.runPythonAsync("import in_browser; await in_browser.main(job)");
 } catch (e) {
+  console.error(e);
   await post("event", { kind: "crash", text: String(e.message || e) });
 }

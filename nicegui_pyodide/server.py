@@ -62,6 +62,10 @@ def install() -> None:
     anyio.to_thread.run_sync = run_inline  # type: ignore[assignment]
 
     uvicorn.Server.run = _run  # type: ignore[method-assign]
+    uvicorn.Config.should_reload = False  # type: ignore[assignment, misc]  # it would start a process
+
+    from nicegui import helpers
+    helpers.schedule_browser = lambda *_, **__: None  # type: ignore[assignment, return-value]  # it would start a thread
 
     from js import navigator  # type: ignore
     from pyodide.ffi import create_proxy  # type: ignore
@@ -81,9 +85,10 @@ def _run(server, sockets=None) -> None:  # pylint: disable=unused-argument
     global _app  # pylint: disable=global-statement
     from nicegui import core
     from nicegui import run as nicegui_run
+    core.app.config.reload = False
     nicegui_run._create_process_pool = ThreadPoolExecutor  # type: ignore  # never starts a thread, Pyodide's event loop runs all inline
     core.app.config.socket_io_js_transports = ['polling']  # a service worker never sees WebSockets
-    _app = server.config.app
+    _app = core.app  # not server.config.app, which is an import string if ui.run(reload=True)
     server.started = True
 
     async def serve() -> None:

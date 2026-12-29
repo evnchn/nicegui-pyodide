@@ -26,6 +26,8 @@ HERE = Path(__file__).parent
 PACKAGE = HERE.parent / 'nicegui_pyodide'
 TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json'}
 TEST_TIMEOUT = 90
+PYODIDE = '314.0.3'
+PYODIDE_PACKAGES = 'tzdata ipython pyarrow numpy pandas polars pillow matplotlib simplejson rpds-py python-dateutil lxml beautifulsoup4'
 LOCK = threading.Lock()
 
 
@@ -94,7 +96,7 @@ class Shard:
                 if args.bridge and file is None and (args.bridge / path[1:]).is_file():
                     file = args.bridge / path[1:]
                 if path.startswith('/__engine/pyodide/'):
-                    file = args.pyodide / path.rsplit('/', 1)[1]
+                    file = args.inputs / 'pyodide' / path.rsplit('/', 1)[1]
                     if not file.exists():
                         fetch_from_cdn(file)
                 if path == '/favicon.ico':
@@ -150,7 +152,7 @@ class Shard:
         self.start_chrome()
         engine = self.driver.current_window_handle
         self.job = {'tests': tests, 'session': self.driver.session_id, 'capabilities': self.driver.capabilities,
-                    'engine': engine, 'mac': sys.platform == 'darwin', 'packages': self.args.packages,
+                    'engine': engine, 'mac': sys.platform == 'darwin', 'packages': PYODIDE_PACKAGES.split(),
                     'design': 'bridge' if self.args.bridge else 'server'}
         self.driver.get(f'http://localhost:{self.httpd.server_address[1]}/{"index.html" if self.args.bridge else "__engine/"}')
         if not self.args.bridge:
@@ -199,8 +201,7 @@ class Shard:
 
 
 def fetch_from_cdn(file: Path) -> None:
-    version = json.loads((file.parent / 'pyodide-lock.json').read_text())['info'].get('version') or '314.0.3'
-    with urllib.request.urlopen(f'https://cdn.jsdelivr.net/pyodide/v{version}/full/{file.name}') as response:
+    with urllib.request.urlopen(f'https://cdn.jsdelivr.net/pyodide/v{PYODIDE}/full/{file.name}') as response:
         partial = file.with_suffix(f'.{threading.get_ident()}')
         partial.write_bytes(response.read())
         partial.rename(file)
@@ -209,17 +210,15 @@ def fetch_from_cdn(file: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('tests', nargs='+', help='node ids or files with one node id per line')
-    parser.add_argument('--suite', type=Path, required=True, help='checkout of the NiceGUI release under test')
-    parser.add_argument('--wheels', type=Path, required=True)
-    parser.add_argument('--pyodide', type=Path, required=True)
+    parser.add_argument('--inputs', type=Path, required=True, help='folder filled by prepare.sh')
     parser.add_argument('--bridge', type=Path, help='score the bridge design instead, built into this folder')
-    parser.add_argument('--packages', nargs='*', default=[], help='Pyodide packages the tests need')
     parser.add_argument('--shards', type=int, default=3)
     parser.add_argument('--out', type=Path, default=Path('results.json'))
+    parser.add_argument('--at-least', type=int, default=0, help='fail if fewer tests pass')
     parser.add_argument('-v', '--verbose', action='store_true')
     args = parser.parse_args()
     tests = [line for item in args.tests for line in (Path(item).read_text().splitlines() if item.endswith('.txt') else [item])]
-    site = bundle(args.wheels, args.suite)
+    site = bundle(args.inputs / 'wheels', args.inputs / 'nicegui')
     results: dict = {}
     start = time.time()
     shards = [Shard(tests[i::args.shards], site, args, results) for i in range(min(args.shards, len(tests)))]
@@ -234,8 +233,13 @@ def main() -> None:
         thread.start()
     for thread in threads:
         thread.join()
-    passed = sum(result['outcome'] in {'passed', 'xfailed', 'skipped'} for result in results.values())
+    failed = {test: result for test, result in results.items() if result['outcome'] not in {'passed', 'xfailed'}}
+    for test, result in failed.items():
+        print(f'{result["outcome"]:11} {test}')
+    passed = len(results) - len(failed)
     print(f'{passed} of {len(results)} passed ({passed / len(results):.1%}) in {time.time() - start:.0f} s')
+    if passed < args.at_least:
+        sys.exit(f'expected at least {args.at_least}')
 
 
 if __name__ == '__main__':

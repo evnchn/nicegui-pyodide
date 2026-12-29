@@ -207,11 +207,13 @@ def _use_bridge() -> None:
         assert builder is not None, f'the bridge has no page for {path}'
 
         async def show() -> None:
-            with nicegui.Client(pages[builder], request=None) as client:
+            client = nicegui.Client(pages[builder], request=None)
+            runtime = nicegui_pyodide.PyodideRuntime(client)  # first, because it also provides the request
+            with client:
                 result = builder()
                 if asyncio.iscoroutine(result):
                     await result
-            await nicegui_pyodide.PyodideRuntime(client).mount()
+            await runtime.mount()
         run_sync(show())
 
     Screen.open = open_page  # type: ignore[method-assign]

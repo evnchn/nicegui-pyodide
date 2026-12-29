@@ -30,6 +30,7 @@ include = ["nicegui_pyodide*"]
 nicegui_pyodide = [
     "py.typed",
     "static/*.js",
+    "static/server/*.js",
     "static/component_overrides/*.js",
     "static/component_overrides/*/*.js",
     "templates/*",
