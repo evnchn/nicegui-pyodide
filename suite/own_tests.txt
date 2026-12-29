@@ -1,0 +1,4 @@
+tests/test_server_mode.py::test_unknown_status_code
+tests/test_server_mode.py::test_broken_stream_is_not_complete
+tests/test_server_mode.py::test_cookie_path
+tests/test_server_mode.py::test_closed_page_is_noticed_at_once

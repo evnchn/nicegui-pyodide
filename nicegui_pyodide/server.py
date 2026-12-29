@@ -1,8 +1,8 @@
 """Run the unmodified NiceGUI server inside a browser tab.
 
 The service worker in ``static/server/sw.js`` hands every HTTP request of the app's pages to the
-engine tab, where this module feeds it to NiceGUI's real ASGI app. Nothing of NiceGUI is stubbed or
-patched except what a browser cannot do: open a listening socket and start threads or processes.
+engine tab, where this module feeds it to NiceGUI's real ASGI app. Only what a browser cannot do is
+replaced: listening on a socket and starting threads or processes.
 
 ``install()`` must run before ``import nicegui``. After that, a normal NiceGUI script works as it is,
 including ``@ui.page``, static files, storage and ``ui.run()``.
@@ -14,8 +14,8 @@ import contextvars
 import sys
 import types
 from concurrent.futures import ThreadPoolExecutor
-from http import HTTPStatus
-from http.cookies import SimpleCookie
+from http.client import responses
+from http.cookies import Morsel, SimpleCookie
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -43,7 +43,7 @@ addEventListener("click", async (event) => {
 _app: Any = None
 _lifespan: asyncio.Task | None = None
 _stop: asyncio.Event | None = None
-_cookies = SimpleCookie()  # the browser neither shows cookies to a service worker nor stores the ones it answers with
+_cookies: dict[tuple[str, str], Morsel] = {}  # by name and path; the browser neither shows cookies to a service worker nor stores the ones it answers with
 
 
 def install() -> None:
@@ -156,8 +156,11 @@ async def _handle(request: Any, port: Any) -> None:
     headers = [(str(name).lower(), str(value)) for name, value in request.headers.to_py()]
     body = request.body.to_bytes() if request.body else b''
     headers += [('host', url.netloc), ('content-length', str(len(body)))]  # which a service worker cannot see
-    if _cookies and not request.fromEngine:  # Python's own HTTP clients are not the user's browser
-        headers.append(('cookie', '; '.join(f'{name}={morsel.coded_value}' for name, morsel in _cookies.items())))
+    if not request.fromEngine:  # Python's own HTTP clients are not the user's browser
+        cookies = [f'{name}={morsel.coded_value}' for (name, path), morsel in _cookies.items()
+                   if f'{url.path}/'.startswith(f'{path.rstrip("/")}/')]
+        if cookies:
+            headers.append(('cookie', '; '.join(cookies)))
     scope = {
         'type': 'http', 'asgi': {'version': '3.0', 'spec_version': '2.4'}, 'http_version': '1.1',
         'method': request.method, 'scheme': url.scheme, 'server': (url.hostname, url.port or 80), 'client': ('127.0.0.1', 0),
@@ -187,7 +190,7 @@ async def _handle(request: Any, port: Any) -> None:
                 if name.lower() == 'set-cookie' and not request.fromEngine:
                     _store_cookie(value)
             is_page = request.navigate and dict(pairs).get('content-type', '').startswith('text/html')
-            post({'status': message['status'], 'statusText': HTTPStatus(message['status']).phrase, 'headers': pairs})
+            post({'status': message['status'], 'statusText': responses.get(message['status'], ''), 'headers': pairs})
         elif message['type'] == 'http.response.body':
             if message.get('body'):
                 post({'chunk': message['body']})
@@ -202,15 +205,20 @@ async def _handle(request: Any, port: Any) -> None:
         if not started:
             post({'status': 500, 'headers': [('content-type', 'text/plain')]})
             post({'chunk': b'Internal Server Error'})
-    finally:
+            post({'end': True})
+        else:
+            post({'broken': True})
+    else:
         post({'end': True})
+    finally:
         port.onmessage = None
         on_disconnect.destroy()
 
 
 def _store_cookie(header: str) -> None:
     for name, morsel in SimpleCookie(header).items():
+        key = name, morsel['path'] or '/'
         if morsel['max-age'] == '0' or morsel['expires'].startswith('Thu, 01 Jan 1970'):
-            _cookies.pop(name, None)
+            _cookies.pop(key, None)
         else:
-            _cookies[name] = morsel.value
+            _cookies[key] = morsel

@@ -24,7 +24,7 @@ from selenium import webdriver
 
 HERE = Path(__file__).parent
 PACKAGE = HERE.parent / 'nicegui_pyodide'
-TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json'}
+TYPES = {'.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json'}
 TEST_TIMEOUT = 90
 PYODIDE = '314.0.3'
 PYODIDE_PACKAGES = 'tzdata ipython pyarrow numpy pandas polars pillow matplotlib simplejson rpds-py python-dateutil lxml beautifulsoup4'
@@ -46,6 +46,7 @@ def bundle(wheels: Path, nicegui: Path | None) -> bytes:
             for path in sorted((nicegui / folder).rglob('*')):
                 if path.is_file() and '__pycache__' not in path.parts:
                     z.write(path, path.relative_to(nicegui))
+        z.write(HERE / 'test_server_mode.py', 'tests/test_server_mode.py')
         z.write(HERE / 'in_browser.py', 'in_browser.py')
         z.writestr('suite.ini', '[pytest]\nmain_file =\nmarkers =\n    asyncio\n    screen\n    order\n')
     return buffer.getvalue()
@@ -224,6 +225,7 @@ def main() -> None:
     shards = [Shard(tests[i::args.shards], site, args, results) for i in range(min(args.shards, len(tests)))]
 
     def quit_all(*_) -> None:
+        Shard.start_chrome = None  # type: ignore  # so that no shard starts another one meanwhile
         for shard in shards:
             shard.driver.quit()  # killing ChromeDriver alone would leave its Chrome running
         os._exit(1)

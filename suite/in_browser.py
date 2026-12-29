@@ -7,9 +7,11 @@ import asyncio
 import base64
 import json
 import os
+import runpy
 import sys
 import threading
 import time
+from urllib.parse import unquote
 
 from js import URL, Object, fetch, location  # type: ignore
 from pyodide.ffi import can_run_sync, run_sync, to_js  # type: ignore
@@ -203,7 +205,7 @@ def _use_bridge() -> None:
         assert self.server_thread is None, 'the bridge shows one page per process'
         self.server_thread = _ServerThread()
         pages = nicegui.Client.page_routes.pages
-        builder = next((func for func, page in pages.items() if page.path == path), None)
+        builder = next((func for func, page in pages.items() if (page.path.rstrip('/') or '/') == (path.split('?')[0].rstrip('/') or '/')), None)
         assert builder is not None, f'the bridge has no page for {path}'
 
         async def show() -> None:
@@ -225,11 +227,15 @@ async def _run_script(source: str) -> None:
     from js import document  # type: ignore
     from nicegui_pyodide import server
     server.install()
-    exec(compile(source, 'main.py', 'exec'), {'__name__': '__main__', '__file__': 'main.py'})  # pylint: disable=exec-used
+    with open('main.py', 'w', encoding='utf-8') as file:
+        file.write(source)
+    sys.argv = ['main.py']  # which NiceGUI runs again for every visitor if the script has no pages
+    runpy.run_path('main.py', run_name='__main__')
     await server.start()
     document.getElementById('loading').remove()
     frame = document.createElement('iframe')
-    frame.src = '/'
+    wanted = unquote(location.search[1:])  # set by the service worker
+    frame.src = wanted if wanted.startswith('/') and not wanted.startswith('//') else '/'
     document.body.append(frame)
 
 

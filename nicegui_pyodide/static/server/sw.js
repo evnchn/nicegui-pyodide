@@ -14,8 +14,15 @@ async function askEngine(request, clientId) {
   // looked up on every request, because the browser may restart this worker and drop its state at any time
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const engine = windows.find((client) => new URL(client.url).pathname.startsWith(ENGINE));
-  if (!engine && request.mode === "navigate") return Response.redirect(ENGINE);
-  if (!engine) return new Response("The tab running the NiceGUI server is closed.", { status: 503 });
+  if (!engine && request.mode === "navigate") {
+    const { pathname, search } = new URL(request.url);
+    return Response.redirect(`${ENGINE}?${encodeURIComponent(pathname + search)}`);
+  }
+  if (!engine) {
+    const page = await self.clients.get(clientId);
+    page?.navigate(page.url); // which starts a new server there, see above
+    return new Response("The tab running the NiceGUI server is closed.", { status: 503 });
+  }
   const body = ["GET", "HEAD"].includes(request.method) ? null : await request.arrayBuffer();
   const { port1, port2 } = new MessageChannel();
   return new Promise((resolve) => {
@@ -36,7 +43,8 @@ async function askEngine(request, clientId) {
       } else if (data.chunk) stream?.enqueue(data.chunk);
       else {
         clearInterval(watch);
-        stream?.close();
+        if (data.broken) stream?.error(new Error("The server failed while sending this response."));
+        else stream?.close();
       }
     };
     request.signal.addEventListener("abort", () => port1.postMessage("disconnect"));

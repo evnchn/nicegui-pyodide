@@ -68,7 +68,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install selenium
+      - run: pip install selenium pytest
       - run: suite/prepare.sh inputs
       - name: Self-test - a build that drops request bodies must fail
         run: |
@@ -76,6 +76,10 @@ jobs:
           git diff --exit-code && exit 1
           if python suite/run.py tests/test_button.py::test_enable_disable --inputs inputs --at-least 1; then exit 1; fi
           git checkout nicegui_pyodide/server.py
+      - name: What NiceGUI's tests cannot cover
+        run: |
+          python suite/run.py suite/own_tests.txt --inputs inputs --out own.json --at-least 4
+          INPUTS=$PWD/inputs pytest -q suite/test_demo.py
       - name: Run all tests
         run: python suite/run.py suite/tests.txt --inputs inputs --shards 3 --at-least 835
       - if: always()
