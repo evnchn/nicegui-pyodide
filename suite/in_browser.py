@@ -4,6 +4,7 @@ The real ``selenium`` package runs here too. Its commands leave through ``fetch`
 them to ChromeDriver. Only what needs an operating system is replaced: the server thread and the driver start.
 """
 import asyncio
+import base64
 import json
 import os
 import sys
@@ -25,7 +26,7 @@ def _sleep(seconds: float) -> None:
 
 
 async def _post(path: str, data) -> str:
-    response = await fetch(path, to_js({'method': 'POST', 'body': json.dumps(data)}, dict_converter=Object.fromEntries))
+    response = await fetch('/__engine/' + path, to_js({'method': 'POST', 'body': json.dumps(data)}, dict_converter=Object.fromEntries))
     return await response.text()
 
 
@@ -35,6 +36,31 @@ class _Event(threading.Event):
         while not self.is_set() and time.time() < deadline:
             _sleep(0.01)
         return self.is_set()
+
+
+_failed_requests: list[str] = []
+
+
+def _track_failed_requests() -> None:
+    import httpx2
+
+    def track(response) -> None:
+        if response.status_code >= 400:
+            _failed_requests.append(str(response.url))
+
+    send, async_send = httpx2.Client.send, httpx2.AsyncClient.send
+
+    def tracked_send(self, *args, **kwargs):
+        response = send(self, *args, **kwargs)
+        track(response)
+        return response
+
+    async def tracked_async_send(self, *args, **kwargs):
+        response = await async_send(self, *args, **kwargs)
+        track(response)
+        return response
+
+    httpx2.Client.send, httpx2.AsyncClient.send = tracked_send, tracked_async_send
 
 
 class _ServerThread:
@@ -54,9 +80,19 @@ def _make_driver():
                 return {'value': {'sessionId': JOB['session'], 'capabilities': JOB['capabilities']}}
             if command == 'quit':
                 return {'value': None}  # this tab would die with the driver; run.py quits it
+            if command == 'uploadFile':
+                return {'value': run_sync(_post('upload', params['file']))}
             result = super().execute(command, params)
+            if command == 'getLog':
+                # Python's own requests leave from the engine tab, so their errors end up in Chrome's console, too
+                for url in _failed_requests:
+                    own = next((entry for entry in result['value'] if entry['message'].startswith(f'{url} - Failed to load')), None)
+                    if own:
+                        result['value'].remove(own)
+                _failed_requests.clear()
             if command == 'w3cGetWindowHandles':
-                result['value'] = [handle for handle in result['value'] if handle != JOB['engine']]
+                hidden = JOB['engine'] if JOB['design'] == 'server' else None
+                result['value'] = [handle for handle in result['value'] if handle != hidden]
             return result
 
         def _request(self, method, url, body=None):
@@ -74,6 +110,14 @@ class Plugin:
 
     def __init__(self) -> None:
         self.reports: dict = {}
+
+    def pytest_collection_modifyitems(self, items) -> None:
+        wanted = {test: i for i, test in enumerate(JOB['tests'])}
+        items[:] = sorted((item for item in items if item.nodeid in wanted), key=lambda item: wanted[item.nodeid])
+
+    def pytest_collectreport(self, report) -> None:
+        if report.failed:
+            run_sync(_post('event', {'kind': 'uncollected', 'test': report.nodeid, 'text': str(report.longrepr)[-3000:]}))
 
     def pytest_runtest_logstart(self, nodeid) -> None:
         run_sync(_post('event', {'kind': 'start', 'test': nodeid}))
@@ -95,21 +139,11 @@ class Plugin:
         return True
 
 
-async def main(job: dict) -> None:
-    """Run the tests of this job and report each of them."""
-    import pytest
-    JOB.update(job)
-    os.environ['MPLBACKEND'] = 'Agg'
-    os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
-    sys.dont_write_bytecode = True
-    time.sleep = _sleep
-    if job['packages']:
-        import pyodide_js  # type: ignore
-        await pyodide_js.loadPackage(to_js(job['packages']))
-
+def _use_server() -> None:
     os.environ['NICEGUI_PYODIDE_MODE'] = 'server'
     from nicegui_pyodide import server
     server.install()
+    _track_failed_requests()
 
     from nicegui import helpers
     helpers.find_free_port = lambda *_, **__: int(location.port)  # type: ignore[assignment]
@@ -120,8 +154,13 @@ async def main(job: dict) -> None:
     screen_module.threading.Event = _Event  # type: ignore[misc]
 
     def start_server(self, timeout: float = 3.0) -> None:  # pylint: disable=unused-argument
-        screen_module.prepare_simulation()
-        screen_module.ui.run(**self.ui_run_kwargs)
+        main_path = screen_module.get_path_to_main_file(self.pytest_request) if self.pytest_request else None
+        if main_path is None:
+            screen_module.prepare_simulation()
+            screen_module.ui.run(**self.ui_run_kwargs)
+        else:
+            with screen_module.script_directory_on_sys_path(main_path):
+                screen_module.runpy.run_path(str(main_path), run_name='__main__')
         run_sync(server.start())
         self.server_thread = _ServerThread()
 
@@ -133,6 +172,85 @@ async def main(job: dict) -> None:
     Screen.start_server = start_server  # type: ignore[method-assign]
     Screen.stop_server = stop_server  # type: ignore[method-assign]
 
+
+def _receive_downloads() -> None:
+    from nicegui.testing import screen_plugin
+
+    async def receive() -> None:
+        for name, content in json.loads(await (await fetch('/__engine/downloads')).text()).items():
+            screen_plugin.DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+            (screen_plugin.DOWNLOAD_DIR / name).write_bytes(base64.b64decode(content))
+    run_sync(receive())
+
+
+def _use_bridge() -> None:
+    import nicegui_pyodide  # noqa: F401  # installs the shims
+    import nicegui
+    sys.modules['nicegui.nicegui']._on_handshake = None  # type: ignore[attr-defined]  # for nicegui.testing.user
+    from nicegui.testing import Screen
+    from nicegui.testing import screen as screen_module
+    from nicegui.testing import screen_plugin
+    screen_plugin.WebDriver = lambda **_: _make_driver()  # type: ignore
+    screen_plugin._reset_browser_state = lambda driver: driver.get_log('browser')  # the page is fresh
+    screen_module.threading.Event = _Event  # type: ignore[misc]
+
+    def open_page(self, path: str, timeout: float = 3.0) -> None:  # pylint: disable=unused-argument
+        assert self.server_thread is None, 'the bridge shows one page per process'
+        self.server_thread = _ServerThread()
+        pages = nicegui.Client.page_routes.pages
+        builder = next((func for func, page in pages.items() if page.path == path), None)
+        assert builder is not None, f'the bridge has no page for {path}'
+
+        async def show() -> None:
+            with nicegui.Client(pages[builder], request=None) as client:
+                result = builder()
+                if asyncio.iscoroutine(result):
+                    await result
+            await nicegui_pyodide.PyodideRuntime(client).mount()
+        run_sync(show())
+
+    Screen.open = open_page  # type: ignore[method-assign]
+    Screen.stop_server = lambda self: self.caplog.clear()  # type: ignore[method-assign]
+
+
+async def _run_script(source: str) -> None:
+    os.environ['NICEGUI_PYODIDE_MODE'] = 'server'
+    from js import document  # type: ignore
+    from nicegui_pyodide import server
+    server.install()
+    exec(compile(source, 'main.py', 'exec'), {'__name__': '__main__', '__file__': 'main.py'})  # pylint: disable=exec-used
+    await server.start()
+    document.getElementById('loading').remove()
+    frame = document.createElement('iframe')
+    frame.src = '/'
+    document.body.append(frame)
+
+
+async def main(job: dict) -> None:
+    """Run the script of this job, or its tests and report each of them."""
+    JOB.update(job)
+    os.environ['MPLBACKEND'] = 'Agg'
+    os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+    sys.dont_write_bytecode = True
+    time.sleep = _sleep
+    if job['packages']:
+        import pyodide_js  # type: ignore
+        await pyodide_js.loadPackage(to_js(job['packages']))
+
+    if 'main' in job:
+        await _run_script(job['main'])
+        return
+
+    import pytest
+    (_use_server if job['design'] == 'server' else _use_bridge)()
+    from nicegui.testing import Screen
+
+    def wait(self, t: float) -> None:
+        _sleep(t)
+        _receive_downloads()
+    Screen.wait = wait  # type: ignore[method-assign]
+
     os.chdir(os.path.dirname(__file__))
-    pytest.main(['-p', 'no:cacheprovider', '-q', '--tb=short', '--rootdir=.', '-c', 'suite.ini', '--continue-on-collection-errors', *job['tests']], plugins=[Plugin()])
+    files = list(dict.fromkeys(test.split('::')[0] for test in job['tests']))  # one unknown id would stop all
+    pytest.main(['-p', 'no:cacheprovider', '-q', '--tb=short', '--rootdir=.', '-c', 'suite.ini', '--continue-on-collection-errors', *files], plugins=[Plugin()])
     await _post('event', {'kind': 'end'})

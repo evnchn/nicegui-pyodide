@@ -13,13 +13,31 @@ import asyncio
 import contextvars
 import sys
 import types
+from http import HTTPStatus
 from http.cookies import SimpleCookie
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from ._shims import _STUB_MODULES, _StubFinder, _real_importable
 
 _STUB_ROOTS = {'watchfiles'}  # native code for auto-reload, which needs processes
+
+# Chrome loads the target of <a download> from the network, past the service worker, so fetch it and save the result.
+_DOWNLOAD_SCRIPT = b'''<script>
+addEventListener("click", async (event) => {
+  const link = event.target.closest?.("a[download]");
+  if (!link || link.origin !== location.origin || link.protocol === "blob:") return;
+  event.preventDefault();
+  const name = link.download || new URL(link.href).pathname.split("/").pop();
+  const response = await fetch(link.href);
+  if (!response.ok) return;
+  const copy = document.createElement("a");
+  copy.href = URL.createObjectURL(await response.blob());
+  copy.download = name;
+  copy.click();
+  setTimeout(() => URL.revokeObjectURL(copy.href), 60_000);
+}, true);
+</script>'''
 
 _app: Any = None
 _lifespan: asyncio.Task | None = None
@@ -103,6 +121,7 @@ async def stop() -> None:
 
 async def _handle(request: Any, port: Any) -> None:
     from js import Object  # type: ignore
+    from nicegui import core
     from pyodide.ffi import create_proxy, to_js  # type: ignore
 
     def post(message: dict) -> None:
@@ -128,21 +147,33 @@ async def _handle(request: Any, port: Any) -> None:
     }
     incoming: asyncio.Queue = asyncio.Queue()
     incoming.put_nowait({'type': 'http.request', 'body': body, 'more_body': False})
-    on_disconnect = create_proxy(lambda _: incoming.put_nowait({'type': 'http.disconnect'}))
+
+    @create_proxy
+    def on_disconnect(_) -> None:
+        incoming.put_nowait({'type': 'http.disconnect'})
+        query = parse_qs(url.query)
+        if request.method == 'GET' and query.get('transport') == ['polling'] and 'sid' in query:
+            # the page is gone; a closed WebSocket would tell the server at once, an abandoned poll does not
+            asyncio.ensure_future(core.sio.eio.disconnect(query['sid'][0]))
     port.onmessage = on_disconnect
     started = False
+    is_page = False
 
     async def send(message: dict) -> None:
-        nonlocal started
+        nonlocal started, is_page
         if message['type'] == 'http.response.start':
             started = True
             pairs = [(name.decode('latin-1'), value.decode('latin-1')) for name, value in message.get('headers', [])]
             for name, value in pairs:
                 if name.lower() == 'set-cookie':
                     _store_cookie(value)
-            post({'status': message['status'], 'headers': pairs})
-        elif message['type'] == 'http.response.body' and message.get('body'):
-            post({'chunk': message['body']})
+            is_page = request.navigate and dict(pairs).get('content-type', '').startswith('text/html')
+            post({'status': message['status'], 'statusText': HTTPStatus(message['status']).phrase, 'headers': pairs})
+        elif message['type'] == 'http.response.body':
+            if message.get('body'):
+                post({'chunk': message['body']})
+            if is_page and not message.get('more_body'):
+                post({'chunk': _DOWNLOAD_SCRIPT})
 
     try:
         await _app(scope, incoming.get, send)

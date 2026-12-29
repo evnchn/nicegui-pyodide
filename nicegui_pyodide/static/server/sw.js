@@ -7,29 +7,41 @@ self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim(
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith(ENGINE)) return;
-  event.respondWith(askEngine(event.request));
+  event.respondWith(askEngine(event.request, event.clientId));
 });
 
-async function askEngine(request) {
+async function askEngine(request, clientId) {
   // looked up on every request, because the browser may restart this worker and drop its state at any time
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const engine = windows.find((client) => new URL(client.url).pathname.startsWith(ENGINE));
+  if (!engine && request.mode === "navigate") return Response.redirect(ENGINE);
   if (!engine) return new Response("The tab running the NiceGUI server is closed.", { status: 503 });
   const body = ["GET", "HEAD"].includes(request.method) ? null : await request.arrayBuffer();
   const { port1, port2 } = new MessageChannel();
   return new Promise((resolve) => {
     let stream;
+    // Chrome does not abort the requests of a page that was closed, so look whether it is still there
+    const watch = clientId && request.mode !== "navigate" && setInterval(async () => {
+      if (await self.clients.get(clientId)) return;
+      clearInterval(watch);
+      port1.postMessage("disconnect");
+    }, 250);
     port1.onmessage = ({ data }) => {
       if (data.status) {
         const hasBody = ![101, 204, 205, 304].includes(data.status) && request.method !== "HEAD";
         const source = { start: (controller) => (stream = controller), cancel: () => port1.postMessage("disconnect") };
+        const { status, statusText } = data;
         const headers = new Headers(data.headers);
-        resolve(new Response(hasBody ? new ReadableStream(source) : null, { status: data.status, headers }));
+        resolve(new Response(hasBody ? new ReadableStream(source) : null, { status, statusText, headers }));
       } else if (data.chunk) stream?.enqueue(data.chunk);
-      else stream?.close();
+      else {
+        clearInterval(watch);
+        stream?.close();
+      }
     };
     request.signal.addEventListener("abort", () => port1.postMessage("disconnect"));
     const { method, url, headers } = request;
-    engine.postMessage({ method, url, headers: [...headers], body }, [port2]);
+    const navigate = request.mode === "navigate";
+    engine.postMessage({ method, url, headers: [...headers], body, navigate }, [port2]);
   });
 }

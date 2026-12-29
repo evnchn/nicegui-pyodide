@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import http.client
 import io
 import json
 import os
 import queue
+import re
+import shutil
 import signal
+import tempfile
 import threading
 import time
 import urllib.request
@@ -21,9 +25,10 @@ HERE = Path(__file__).parent
 PACKAGE = HERE.parent / 'nicegui_pyodide'
 TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json'}
 TEST_TIMEOUT = 90
+LOCK = threading.Lock()
 
 
-def bundle(wheels: Path, tests: Path) -> bytes:
+def bundle(wheels: Path, nicegui: Path | None) -> bytes:
     """Zip everything the engine tab imports into one archive."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as z:
@@ -34,9 +39,10 @@ def bundle(wheels: Path, tests: Path) -> bytes:
                         z.writestr(name, source.read(name))
         for path in sorted(PACKAGE.rglob('*.py')):
             z.write(path, path.relative_to(PACKAGE.parent))
-        for path in sorted(tests.rglob('*')):
-            if path.is_file() and '__pycache__' not in path.parts:
-                z.write(path, Path('tests') / path.relative_to(tests))
+        for folder in ['tests', 'examples/slideshow', 'website/static'] if nicegui else []:
+            for path in sorted((nicegui / folder).rglob('*')):
+                if path.is_file() and '__pycache__' not in path.parts:
+                    z.write(path, path.relative_to(nicegui))
         z.write(HERE / 'in_browser.py', 'in_browser.py')
         z.writestr('suite.ini', '[pytest]\nmain_file =\nmarkers =\n    asyncio\n    screen\n    order\n')
     return buffer.getvalue()
@@ -46,9 +52,11 @@ class Shard:
     """One Chrome with an engine tab and an app tab, plus the small static server they load from."""
 
     def __init__(self, tests: list[str], site: bytes, args: argparse.Namespace, results: dict) -> None:
-        self.todo, self.site, self.args, self.results = tests, site, args, results
+        self.tests, self.site, self.args, self.results = tests, site, args, results
         self.events: queue.Queue = queue.Queue()
         self.job: dict = {}
+        self.downloads = Path(tempfile.mkdtemp(prefix='nicegui-suite-'))
+        self.uploads = tempfile.TemporaryDirectory(prefix='nicegui-suite-')
         shard = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -69,14 +77,30 @@ class Shard:
                 path = self.path.split('?')[0]
                 if path == '/__engine/site.zip':
                     return self.reply(shard.site, 'application/zip')
+                if path == '/__engine/downloads':  # hands each finished download over once
+                    files = [file for file in shard.downloads.iterdir() if file.suffix != '.crdownload' and file.name[0] != '.']
+                    contents = {file.name: base64.b64encode(file.read_bytes()).decode() for file in files}
+                    for file in files:
+                        file.unlink()
+                    return self.reply(json.dumps(contents).encode())
                 if path == '/__engine/job':
                     return self.reply(json.dumps(shard.job).encode())
-                file = {'/sw.js': PACKAGE / 'static/server/sw.js', '/__engine/': HERE / 'engine.html'}.get(path)
+                file = {'/sw.js': PACKAGE / 'static/server/sw.js', '/__engine/': HERE / 'engine.html',
+                        '/__engine/engine.js': HERE / 'engine.js'}.get(path)
+                if args.bridge and path == '/index.html':
+                    page = re.sub(r'<script type="(module|py)" [^>]*></script>', '', (args.bridge / 'index.html').read_text())
+                    return self.reply(page.replace('</body>', '<script type="module" src="/__engine/engine.js"></script></body>').encode(), 'text/html')
+                if args.bridge and file is None and (args.bridge / path[1:]).is_file():
+                    file = args.bridge / path[1:]
                 if path.startswith('/__engine/pyodide/'):
                     file = args.pyodide / path.rsplit('/', 1)[1]
                     if not file.exists():
                         fetch_from_cdn(file)
+                if path == '/favicon.ico':
+                    return self.reply(b'', 'image/x-icon')
                 if file is None:
+                    if 'TRACE' in os.environ:
+                        print('not answered by the engine:', path, flush=True)
                     return self.reply(b'not found', 'text/plain', 404)
                 return self.reply(file.read_bytes(), TYPES.get(file.suffix, 'application/octet-stream'))
 
@@ -87,6 +111,11 @@ class Shard:
                     if 'TRACE' in os.environ:
                         print(f'{time.time() % 1000:.2f}', str(data)[:200], flush=True)
                     return self.reply(b'{}')
+                if self.path == '/__engine/upload':  # what ChromeDriver's remote end does: unzip, answer the path
+                    folder = Path(tempfile.mkdtemp(dir=shard.uploads.name))
+                    with zipfile.ZipFile(io.BytesIO(base64.b64decode(data))) as z:
+                        z.extractall(folder)
+                    return self.reply(str(next(folder.iterdir())).encode(), 'text/plain')
                 method, url, body = data
                 connection = http.client.HTTPConnection('localhost', shard.driver.service.port, timeout=120)
                 try:
@@ -107,9 +136,11 @@ class Shard:
     def start_chrome(self) -> None:
         options = webdriver.ChromeOptions()
         options.binary_location = os.environ.get('CHROME_BINARY_LOCATION', '')
-        for flag in ('headless', 'no-sandbox', 'window-size=600x600', 'use-gl=angle', 'disable-search-engine-choice-screen',
+        for flag in ('headless', 'no-sandbox', 'window-size=600x600', 'use-gl=angle', 'disable-search-engine-choice-screen', 'blink-settings=preferredColorScheme=1',
                      'disable-background-timer-throttling', 'disable-backgrounding-occluded-windows', 'disable-renderer-backgrounding'):
             options.add_argument(flag)
+        options.add_experimental_option('prefs', {'download.default_directory': str(self.downloads),
+                                                  'download.prompt_for_download': False})
         options.set_capability('goog:loggingPrefs', {'browser': 'ALL'})
         self.driver = webdriver.Chrome(options=options)
         self.driver.set_script_timeout(30)
@@ -118,42 +149,52 @@ class Shard:
         self.start_chrome()
         engine = self.driver.current_window_handle
         self.job = {'tests': tests, 'session': self.driver.session_id, 'capabilities': self.driver.capabilities,
-                    'engine': engine, 'packages': self.args.packages}
-        self.driver.get(f'http://localhost:{self.httpd.server_address[1]}/__engine/')
-        self.driver.switch_to.new_window('tab')
+                    'engine': engine, 'packages': self.args.packages,
+                    'design': 'bridge' if self.args.bridge else 'server'}
+        self.driver.get(f'http://localhost:{self.httpd.server_address[1]}/{"index.html" if self.args.bridge else "__engine/"}')
+        if not self.args.bridge:
+            self.driver.switch_to.new_window('tab')
+            self.driver.execute_cdp_cmd('Page.bringToFront', {})
 
     def run(self) -> None:
         """Run all tests; after a hang or crash, restart Chrome and go on behind the culprit."""
-        while self.todo:
+        while todo := [test for test in self.tests if test not in self.results]:
+            batch = todo[:1] if self.args.bridge else todo  # the bridge can only show one page per process
             self.events = queue.Queue()
-            self.boot(self.todo)
-            current, started = None, time.time()
+            self.boot(batch)
+            current = None
+            event: dict = {}
             try:
-                while True:
+                while event.get('kind') not in {'end', 'crash'}:
                     event = self.events.get(timeout=TEST_TIMEOUT)
                     if event['kind'] == 'start':
                         current = event['test']
                     elif event['kind'] == 'finish':
-                        self.record(event.pop('test'), event)
                         current = None
-                    else:
-                        break
-                text = event.get('text', 'the engine ended without running this test')
+                        self.record(event['test'], event['outcome'], event['text'], event['seconds'])
+                    elif event['kind'] == 'uncollected':
+                        for test in batch:
+                            if test.startswith(event['test']):
+                                self.record(test, 'uncollected', event['text'])
             except queue.Empty:
-                text = f'no answer for {TEST_TIMEOUT} s'
+                event = {'kind': 'hang', 'text': f'no answer for {TEST_TIMEOUT} s'}
             self.driver.quit()
-            if self.todo:
-                print(f'restart after {time.time() - started:.0f} s at {current}: {text[-1500:]}', flush=True)
-                self.record(current or self.todo[0], {'outcome': 'hang', 'text': text, 'seconds': TEST_TIMEOUT})
+            left = [test for test in batch if test not in self.results]
+            if event['kind'] == 'end':
+                for test in left:
+                    self.record(test, 'uncollected', 'pytest did not find this test')
+            elif left:
+                self.record(current or left[0], event['kind'], event['text'])
         self.httpd.shutdown()
+        shutil.rmtree(self.downloads)
+        self.uploads.cleanup()
 
-    def record(self, test: str, result: dict) -> None:
-        self.results[test] = result
-        self.args.out.write_text(json.dumps(self.results, indent=1))
-        if test in self.todo:
-            self.todo.remove(test)
-        if self.args.verbose or result['outcome'] == 'hang':
-            print(result['outcome'], test, f'{result["seconds"]:.1f}s', flush=True)
+    def record(self, test: str, outcome: str, text: str, seconds: float = 0) -> None:
+        with LOCK:
+            self.results[test] = {'outcome': outcome, 'seconds': round(seconds, 1), 'text': text}
+            self.args.out.write_text(json.dumps(self.results, indent=1))
+        if self.args.verbose or outcome in {'hang', 'crash'}:
+            print(f'{outcome:11} {seconds:4.1f} s  {test}', flush=True)
 
 
 def fetch_from_cdn(file: Path) -> None:
@@ -167,9 +208,10 @@ def fetch_from_cdn(file: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('tests', nargs='+', help='node ids or files with one node id per line')
-    parser.add_argument('--suite', type=Path, required=True, help="NiceGUI's tests folder")
+    parser.add_argument('--suite', type=Path, required=True, help='checkout of the NiceGUI release under test')
     parser.add_argument('--wheels', type=Path, required=True)
     parser.add_argument('--pyodide', type=Path, required=True)
+    parser.add_argument('--bridge', type=Path, help='score the bridge design instead, built into this folder')
     parser.add_argument('--packages', nargs='*', default=[], help='Pyodide packages the tests need')
     parser.add_argument('--shards', type=int, default=3)
     parser.add_argument('--out', type=Path, default=Path('results.json'))
@@ -180,7 +222,12 @@ def main() -> None:
     results: dict = {}
     start = time.time()
     shards = [Shard(tests[i::args.shards], site, args, results) for i in range(min(args.shards, len(tests)))]
-    signal.signal(signal.SIGTERM, lambda *_: [shard.driver.service.process.terminate() for shard in shards] and os._exit(1))
+
+    def quit_all(*_) -> None:
+        for shard in shards:
+            shard.driver.quit()  # killing ChromeDriver alone would leave its Chrome running
+        os._exit(1)
+    signal.signal(signal.SIGTERM, quit_all)
     threads = [threading.Thread(target=shard.run) for shard in shards]
     for thread in threads:
         thread.start()
