@@ -105,15 +105,14 @@ class Session:
         handle = uuid.uuid4().hex.upper()
         self.pages[handle] = page
         page.on('close', lambda _: self.pages.pop(handle, None))
-        page.on('console', self._on_console)
         page.on('pageerror', lambda error: self._log('SEVERE', f'{page.url} Uncaught {error}', 'javascript'))
         page.on('download', lambda download: asyncio.ensure_future(self._save(download)))
         return handle
 
-    def _on_console(self, message) -> None:
+    def log_console(self, message) -> None:
         location = message.location
         separator = '-' if message.text.startswith('Failed to load resource') else f'{location["lineNumber"]}:{location["columnNumber"]}'
-        level = {'error': 'SEVERE', 'warning': 'WARNING', 'debug': 'DEBUG'}.get(message.type, 'INFO')
+        level = {'error': 'SEVERE', 'assert': 'SEVERE', 'warning': 'WARNING', 'debug': 'DEBUG'}.get(message.type, 'INFO')
         self._log(level, f'{location["url"]} {separator} {message.text}', 'console-api')
 
     def _log(self, level: str, message: str, source: str) -> None:
@@ -156,6 +155,8 @@ class Session:
         return keys
 
     async def find(self, using: str, value: str, root=None) -> list[dict]:
+        if using not in {'css selector', 'tag name', 'xpath'}:  # selenium turns ids, names and classes into css
+            raise WebDriverError('invalid selector', f'{using} is not implemented')
         deadline = time.time() + self.timeouts['implicit'] / 1000
         while True:
             try:
@@ -206,14 +207,13 @@ class Session:
         await self.page.mouse.up(button=BUTTONS[button], click_count=self.last_down[2])
 
     async def click(self, element) -> None:
+        if self.frame:  # something in the outer page could cover it
+            raise WebDriverError('unknown command', 'clicking inside of frames is not implemented')
         deadline = time.time() + self.timeouts['implicit'] / 1000
         while 'error' in (center := await element.evaluate(CENTER)):
             if time.time() >= deadline or center['error'] == 'element click intercepted':
                 raise WebDriverError(center['error'], f'{center["error"]}: {center.get("by", "it has no size and location")}')
             await asyncio.sleep(0.05)
-        if self.frame:
-            box, inner = await (await self.frame.frame_element()).bounding_box(), center
-            center = {'x': box['x'] + inner['x'], 'y': box['y'] + inner['y']}
         await self.move(center['x'], center['y'])
         self.last_down = (0.0, [0.0, 0.0], 0)
         opens_tab = await element.evaluate('(element) => !!element.closest("a[target=_blank]")')
@@ -355,13 +355,19 @@ class Session:
             case 'POST', 'element', key, 'click':
                 await self.click(await self.element(key))
             case 'POST', 'element', key, 'clear':
-                await (await self.element(key)).evaluate('''(element) => {
+                error = await (await self.element(key)).evaluate('''(element) => {
+                  if (!element.isContentEditable && (element.disabled || element.readOnly || !("value" in element))) return "invalid element state";
+                  if (!element.getClientRects().length) return "element not interactable";
+                  if (!(element.isContentEditable ? element.innerHTML : element.value)) return null;
                   element.focus();
                   if (element.isContentEditable) element.innerHTML = ""; else element.value = "";
                   element.dispatchEvent(new Event("input", { bubbles: true }));
                   element.dispatchEvent(new Event("change", { bubbles: true }));
                   element.blur();
+                  return null;
                 }''')
+                if error:
+                    raise WebDriverError(error, error)
             case 'POST', 'element', key, 'value':
                 await self.type(await self.element(key), data['text'])
             case 'GET', 'element', key, 'text':
@@ -432,6 +438,7 @@ def serve(browser_name: str) -> int:
         context = await browser.new_context(viewport={'width': 756, 'height': 356}, color_scheme='light', accept_downloads=True)
         session = Session(browser, context, wanted.get('nicegui:downloads'))
         context.on('page', session.add)
+        context.on('console', session.log_console)  # not per page, which could miss the first messages of a new tab
         session.current = session.add(await context.new_page())
         key = uuid.uuid4().hex
         sessions[key] = session

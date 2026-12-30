@@ -45,14 +45,13 @@ Command: `python suite/run.py sample.txt --inputs inputs --browser firefox`, wit
 |---|---|---|---|
 | Firefox 162.0.1 | 115 | 120 | 3 of the 8 from "Ceiling", 2 below |
 | WebKit 27.2, not Safari itself | 113 | 117 | 3 of the 8 from "Ceiling", 1 below |
-| Chromium 161, to check the driver | 116 | not run | |
+| Chromium 161, to check the driver | 118 | not run | the same 4 tests fail as with ChromeDriver |
 
 - `test_no_cyclic_references` (both) looks right after a click. With a wait of 0.5 s it passes.
-- `test_change_source` (Firefox): Firefox logs an error of its own if a page cancels a request that a service worker answers.
-  A real video plays and seeks. The same line can fail `test_xss_sanitization`, so Firefox scores 1 less in some runs.
+- `test_change_source` or `test_xss_sanitization` (Firefox), one of them in each run so far: Firefox logs an error of its own
+  if a request that a service worker answers does not complete. A real video plays and seeks.
 - Both fail on a normal server, too: `test_event_modifiers`, and tests that expect Chrome's way to write a color or border,
   its `Tab` order or its silence about `ResizeObserver`.
-- The Chromium score is from before two fixes to the driver, after which `test_theme_url` and `test_opening_link_in_new_tab` pass.
 
 ## Attempts (newest first, never edit an old row)
 
