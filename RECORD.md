@@ -36,6 +36,24 @@ What the score does not tell:
   The last three full runs gave 840, 840 and 839, with 13 tests failing in all of them and 9 in some.
 - pytest forces `show=False, reload=False` and refuses scripts without pages, so `suite/test_demo.py` covers those with real builds.
 
+## Other browsers
+
+The sample of 122 through `suite/playwright_driver.py`, 2026-12-30, Playwright 1.66.1.
+Command: `python suite/run.py sample.txt --inputs inputs --browser firefox`, with every 7th line of `suite/tests.txt`, beginning with the 4th.
+
+| browser | server mode | normal server | only server mode fails |
+|---|---|---|---|
+| Firefox 162.0.1 | 115 | 120 | 3 of the 8 from "Ceiling", 2 below |
+| WebKit 27.2, not Safari itself | 113 | 117 | 3 of the 8 from "Ceiling", 1 below |
+| Chromium 161, to check the driver | 116 | not run | |
+
+- `test_no_cyclic_references` (both) looks right after a click. With a wait of 0.5 s it passes.
+- `test_change_source` (Firefox): Firefox logs an error of its own if a page cancels a request that a service worker answers.
+  A real video plays and seeks. The same line can fail `test_xss_sanitization`, so Firefox scores 1 less in some runs.
+- Both fail on a normal server, too: `test_event_modifiers`, and tests that expect Chrome's way to write a color or border,
+  its `Tab` order or its silence about `ResizeObserver`.
+- The Chromium score is from before two fixes to the driver, after which `test_theme_url` and `test_opening_link_in_new_tab` pass.
+
 ## Attempts (newest first, never edit an old row)
 
 | date | model | score | what it tried | where it got stuck |
@@ -56,6 +74,6 @@ Nothing yet, not reviewed.
 - Slowing the app down when a page reads a large download slowly. All of it is held in memory now.
 - A `MessageChannel` posing as the `WebSocket` in the page. It should cut the round trip and settle most timing failures.
 - Running the engine in a worker, so that slow Python does not freeze the outer page.
-- Firefox and Safari. Everything here ran in Chrome only.
+- Safari itself, and all 857 tests in Firefox and WebKit.
 - `test_fullscreen_button_click` fails often here and never on a normal local server: NiceGUI answers the browser's own
   fullscreen event with a second `enter`, which Chrome refuses if it arrives after the exit. A remote server with similar lag may show the same.

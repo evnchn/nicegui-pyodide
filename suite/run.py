@@ -121,7 +121,7 @@ class Shard:
                         z.extractall(folder)
                     return self.reply(str(next(folder.iterdir())).encode(), 'text/plain')
                 method, url, body = data
-                connection = http.client.HTTPConnection('localhost', shard.driver.service.port, timeout=120)
+                connection = http.client.HTTPConnection('localhost', shard.port, timeout=120)
                 try:
                     connection.request(method, url.removeprefix('http://chromedriver'), body, {'Content-Type': 'application/json'})
                     sent = time.time()
@@ -137,7 +137,14 @@ class Shard:
         self.httpd = ThreadingHTTPServer(('localhost', 0), Handler)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
-    def start_chrome(self) -> None:
+    def start_browser(self) -> None:
+        if self.args.browser != 'chrome':
+            from playwright_driver import serve
+            self.port = serve(self.args.browser)
+            options = webdriver.ChromeOptions()
+            options.set_capability('nicegui:downloads', str(self.downloads))
+            self.driver = webdriver.Remote(f'http://localhost:{self.port}', options=options)
+            return
         options = webdriver.ChromeOptions()
         options.binary_location = os.environ.get('CHROME_BINARY_LOCATION', '')
         # like NiceGUI's own nicegui_chrome_options, whose runners on GitHub have no GPU either
@@ -149,10 +156,11 @@ class Shard:
                                                   'download.prompt_for_download': False})
         options.set_capability('goog:loggingPrefs', {'browser': 'ALL'})
         self.driver = webdriver.Chrome(options=options)
+        self.port = self.driver.service.port
         self.driver.set_script_timeout(30)
 
     def boot(self, tests: list[str]) -> None:
-        self.start_chrome()
+        self.start_browser()
         engine = self.driver.current_window_handle
         self.job = {'tests': tests, 'session': self.driver.session_id, 'capabilities': self.driver.capabilities,
                     'engine': engine, 'mac': sys.platform == 'darwin', 'packages': PYODIDE_PACKAGES.split(),
@@ -160,7 +168,8 @@ class Shard:
         self.driver.get(f'http://localhost:{self.httpd.server_address[1]}/{"index.html" if self.args.bridge else "__engine/"}')
         if not self.args.bridge:
             self.driver.switch_to.new_window('tab')
-            self.driver.execute_cdp_cmd('Page.bringToFront', {})
+            if self.args.browser == 'chrome':
+                self.driver.execute_cdp_cmd('Page.bringToFront', {})
 
     def run(self) -> None:
         """Run all tests; after a hang or crash, restart Chrome and go on behind the culprit."""
@@ -215,6 +224,7 @@ def main() -> None:
     parser.add_argument('tests', nargs='+', help='node ids or files with one node id per line')
     parser.add_argument('--inputs', type=Path, required=True, help='folder filled by prepare.sh')
     parser.add_argument('--bridge', type=Path, help='score the bridge design instead, built into this folder')
+    parser.add_argument('--browser', default='chrome', choices=['chrome', 'chromium', 'firefox', 'webkit'], help='all but chrome need Playwright')
     parser.add_argument('--shards', type=int, default=3)
     parser.add_argument('--out', type=Path, default=Path('results.json'))
     parser.add_argument('--at-least', type=int, default=0, help='fail if fewer tests pass')
@@ -227,7 +237,7 @@ def main() -> None:
     shards = [Shard(tests[i::args.shards], site, args, results) for i in range(min(args.shards, len(tests)))]
 
     def quit_all(*_) -> None:
-        Shard.start_chrome = None  # type: ignore  # so that no shard starts another one meanwhile
+        Shard.start_browser = None  # type: ignore  # so that no shard starts another one meanwhile
         for shard in shards:
             shard.driver.quit()  # killing ChromeDriver alone would leave its Chrome running
         os._exit(1)
