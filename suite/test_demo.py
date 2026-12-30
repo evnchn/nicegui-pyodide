@@ -104,5 +104,10 @@ def test_pages_storage_and_deep_link(browser, serve):
     browser.switch_to.window(first)
 
     browser.get(f'{url}/second/1')  # the only tab, so this also closes the server
+    # Firefox asks the service worker for this icon before the new server has started, and must not get a reload for it
+    status = browser.execute_script('window.same = true; return fetch("/favicon.ico").then((response) => response.status)')
+    assert status == 503, 'the server has already started, so this does not test it'
     browser.switch_to.frame(browser.find_element(By.TAG_NAME, 'iframe'))
     find(browser, 'number 2')
+    browser.switch_to.default_content()
+    assert browser.execute_script('return window.same')

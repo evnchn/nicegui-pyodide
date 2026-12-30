@@ -139,7 +139,7 @@ python -m http.server -d out 8080
 What it cannot do: WebSockets (it uses socket.io's polling), threads, processes, and real network
 sockets. The app must sit at the root of its origin, storage is gone after a reload of the outer page,
 cookies set by JavaScript do not reach Python, and every browser gets a server of its own that all of
-its tabs share. Tested in Chrome only.
+its tabs share. Works in Chrome, in Firefox and in WebKit, the engine of Safari. Safari itself is not tested.
 
 ## Element support matrix
 

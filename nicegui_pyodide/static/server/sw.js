@@ -22,7 +22,8 @@ async function askEngine(request, clientId) {
   }
   if (!engine) {
     const page = await self.clients.get(clientId);
-    page?.navigate(page.url); // which starts a new server there, see above
+    // which starts a new server there, see above; but not the engine itself, for whose icon Firefox asks before it has started
+    if (page && !new URL(page.url).pathname.startsWith(ENGINE)) page.navigate(page.url);
     return new Response("The tab running the NiceGUI server is closed.", { status: 503 });
   }
   const body = ["GET", "HEAD"].includes(request.method) ? null : await request.arrayBuffer();
