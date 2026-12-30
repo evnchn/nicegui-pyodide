@@ -29,7 +29,7 @@ from ._compat import IS_PYODIDE
 # Install the import weave BEFORE anything imports nicegui.  Everything that
 # touches nicegui (runtime, page) is imported lazily via __getattr__ below so it
 # can never run ahead of install().
-if IS_PYODIDE:
+if IS_PYODIDE and os.environ.get('NICEGUI_PYODIDE_MODE') != 'server':  # see server.py
     from . import _shims
     _shims.install(force=os.environ.get('NICEGUI_PYODIDE_FORCE') == '1')
 

@@ -121,6 +121,26 @@ these are the things you'll get wrong on the first try:
 
 A copy of these rules also lives in [`AGENTS.md`](AGENTS.md).
 
+## Server mode (experimental)
+
+The package has a second design that needs no patched JavaScript and no stubs for FastAPI,
+Starlette or socket.io: `nicegui_pyodide/server.py` runs the **unmodified NiceGUI server** in one
+browser tab, and a service worker sends the HTTP requests of the app's pages to it. A normal script
+works as it is, including `ui.run()`, several `@ui.page`s, `app.storage`, static files, HTTP
+endpoints, uploads and downloads. NiceGUI's own browser tests give it a score, see
+[`RECORD.md`](RECORD.md).
+
+```bash
+suite/prepare.sh inputs                                # once: NiceGUI's tests, wheels, Pyodide
+python suite/demo.py main.py out --inputs inputs       # any NiceGUI script -> static files
+python -m http.server -d out 8080
+```
+
+What it cannot do: WebSockets (it uses socket.io's polling), threads, processes, and real network
+sockets. The app must sit at the root of its origin, storage is gone after a reload of the outer page,
+cookies set by JavaScript do not reach Python, and every browser gets a server of its own that all of
+its tabs share. Tested in Chrome only.
+
 ## Element support matrix
 
 Most NiceGUI elements are pure client-side Vue and work unchanged. A handful assume a
